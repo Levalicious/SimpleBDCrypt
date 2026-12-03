@@ -1,15 +1,15 @@
 import { scope, sleep, type Context } from "./context";
 import type { Gate } from "./gate";
 import { configure } from "./channels";
-import { can, formatDescriptor, guildRoles, type Embed, type Event, type Message, type Patching } from "./discord";
+import { can, formatDescriptor, guildRoles, type Event, type Message, type Patching } from "./discord";
 import { handleSystem, obtainKey } from "./exchange";
 import { loadAll, loadEmbed, openAttachment, type Load } from "./files";
 import { key as keyOf, seen } from "./keys";
 import { embedLinks } from "./links";
 import { INVALID, UNKNOWN_KEY, decode, isEmbedOnlyUpdate, parse, type Parsed } from "./message";
 import {
-    CONVERSATION, PERSONAL, after, changed, fork, give, inSession, put,
-    type KeyWatcher, type State, type Step, type Tx,
+    CONVERSATION, PERSONAL, after, change, changed, fork, give, inSession, look, put,
+    type Apply, type KeyWatcher, type State, type Step,
 } from "./state";
 
 const IGNORE_AGE = 7 * 24 * 60 * 60 * 1000;
@@ -73,105 +73,154 @@ const compareKeys = (state: State, hash: string, channelId: string) => {
     return { entry, config, own, personal, different };
 };
 
+/** A channel's count with one more message at `time`. `counts`: it is under another key. */
+const counted = (w: KeyWatcher | undefined, counts: boolean, time: number): KeyWatcher => {
+    if (!w) return counts ? { different: 1, sameKeyTime: 0 } : { different: 0, sameKeyTime: time };
+    if (time <= w.sameKeyTime) return w;
+    return counts ? { ...w, different: w.different + 1 } : { different: 0, sameKeyTime: time };
+};
+const watch = (channelId: string, f: (w: KeyWatcher | undefined) => KeyWatcher): Apply =>
+    inSession((s) => ({ ...s, watchers: put(s.watchers, channelId, f(s.watchers[channelId])) }));
+
 /** Counts messages under another key, and asks to change to it after enough. */
-const watchKey = <T>(ctx: Context, tx: Tx<T>, message: Message, hash: string): Tx<T> => {
+const watchKey = <A>(ctx: Context, message: Message, hash: string): Step<A, A> => (tx) => {
     const { channel_id: channelId } = message;
     const { entry, config, own, personal, different } = compareKeys(tx.state, hash, channelId);
     const time = timeOf(message);
-    if (time <= Date.now() - IGNORE_AGE) return tx;
+    if (time <= Date.now() - IGNORE_AGE) return Promise.resolve(tx);
     const counts = different && !personal && config !== undefined;
-    const step = (w: KeyWatcher | undefined): KeyWatcher => {
-        if (counts) {
-            if (!w) return { different: 1, sameKeyTime: 0 };
-            return time > w.sameKeyTime ? { ...w, different: w.different + 1 } : w;
-        }
-        if (!w) return { different: 0, sameKeyTime: time };
-        return w.sameKeyTime < time ? { different: 0, sameKeyTime: time } : w;
-    };
-    const next = changed(tx, inSession((s) => ({ ...s, watchers: put(s.watchers, channelId, step(s.watchers[channelId])) })), true);
-    if (!counts || own?.t === CONVERSATION || tx.state.db.keyRotators?.[config.k]) return next;
-    return after(next, () => {
-        // counted once everything that came together is in
-        const now = ctx.store.session.watchers[channelId]?.different ?? 0;
-        if (now < DIFFERENT_KEY_TRIGGER || asked.has(channelId)) return;
-        asked.add(channelId);
-        offerKey(ctx, message, hash, entry.d, config.d ?? "")
-            .catch((err) => { if (!ctx.signal.aborted) ctx.log("changing the key", err); });
-    });
+    const next = changed(tx, watch(channelId, (w) => counted(w, counts, time)), true);
+    if (!counts || own?.t === CONVERSATION || tx.state.db.keyRotators?.[config.k]) return Promise.resolve(next);
+    return Promise.resolve(after(next, () => offerAfterEnough(ctx, message, hash, entry.d, config.d ?? "")));
 };
+
 const asked = new Set<string>();
 export const forgetAsked = (): void => asked.clear();
 
-const offerKey = (ctx: Context, message: Message, hash: string, key: string, channel: string): Promise<void> =>
-    scope(ctx.signal, (signal, cancel) => {
-        const { channel_id: channelId } = message;
-        ctx.bus.next("deleted", message.id, signal).then(() => {
-            ctx.store.apply(inSession((s) => ({ ...s, watchers: put(s.watchers, channelId, { ...s.watchers[channelId], different: 0 }) })), true);
+/** Counts once everything that came together is in. */
+const offerAfterEnough = (ctx: Context, message: Message, hash: string, key: string, channel: string): void => {
+    const { channel_id: channelId } = message;
+    const now = ctx.store.session.watchers[channelId]?.different ?? 0;
+    if (now < DIFFERENT_KEY_TRIGGER || asked.has(channelId)) return;
+    asked.add(channelId);
+    offerKey(ctx, message, hash, key, channel)
+        .catch((err) => { if (!ctx.signal.aborted) ctx.log("changing the key", err); });
+};
+
+const offerKey = (ctx: Context, message: Message, hash: string, key: string, channel: string): Promise<void> => {
+    const { channel_id: channelId } = message;
+    return scope(ctx.signal, (signal, cancel) => {
+        const startOver = () => {
+            ctx.store.apply(watch(channelId, (w) => ({ sameKeyTime: 0, ...w, different: 0 })), true);
             asked.delete(channelId);
             cancel();
-            return undefined;
-        }, () => undefined);
+        };
+        ctx.bus.next("deleted", message.id, signal).then(startOver, () => undefined);
         return ctx.ask(`Would you like to set key to "${formatDescriptor(ctx.discord, key)}" in "${formatDescriptor(ctx.discord, channel)}"`,
             true, signal);
     }).then((yes) => {
         if (!yes) return undefined;
-        asked.delete(message.channel_id);
-        ctx.store.apply(configure(ctx.discord, message.channel_id, { k: hash }));
+        asked.delete(channelId);
+        ctx.store.apply(configure(ctx.discord, channelId, { k: hash }));
         return undefined;
     });
+};
+
+/** Notes that a key is in use, and how it compares with the channel's. */
+const noted = <A>(ctx: Context, message: Message, hash: string): Step<A, A> => (tx) =>
+    watchKey<A>(ctx, message, hash)(tx)
+        .then(change(() => seen(hash, Date.now()), true));
 
 /** The key has not come: the message says so, and is decrypted when it does. */
-const withoutKey = (ctx: Context, tx: Tx<unknown>, message: Message, hash: string): Tx<Message> =>
-    give(after(tx, () => whenShown(ctx, message.id, () => {
-        const list = ctx.waiting.get(hash) ?? [];
-        ctx.waiting.set(hash, [...list.filter((m) => m.id !== message.id), message]);
-        if (ctx.store.db.keys[hash]) decryptWaiting(ctx, hash);     // it came meanwhile
-    })), { ...message, content: UNKNOWN_KEY, embeds: [], attachments: [] });
+const withoutKey = (ctx: Context, message: Message, hash: string): Step<unknown, Message> => (tx) =>
+    Promise.resolve(give(
+        after(tx, () => whenShown(ctx, message.id, () => waitFor(ctx, message, hash))),
+        { ...message, content: UNKNOWN_KEY, embeds: [], attachments: [] }));
+
+const waitFor = (ctx: Context, message: Message, hash: string): void => {
+    const list = ctx.waiting.get(hash) ?? [];
+    ctx.waiting.set(hash, [...list.filter((m) => m.id !== message.id), message]);
+    if (ctx.store.db.keys[hash]) decryptWaiting(ctx, hash);     // it came meanwhile
+};
+
+/** It is not what it should be: the message says so. */
+const unreadable = (message: Message): Step<unknown, Message> => (tx) =>
+    Promise.resolve(give(tx, { ...message, content: INVALID, embeds: [], attachments: [] }));
+
+/** The mark in front of a text, which names its key if that is not the channel's. */
+const markOf = (ctx: Context, state: State, message: Message, hash: string): string => {
+    const { entry, different } = compareKeys(state, hash, message.channel_id);
+    const name = formatDescriptor(ctx.discord, entry.d).replace(/ /g, "_").replace(/\W/g, "");
+    return different ? `<:ENC_${name}:611264394747183115>` : ENC;
+};
+
+/** A message as it is first shown, and what of it is still to be loaded. */
+interface Ready { readonly message: Message; readonly loads: readonly Load[] }
+
+/** `brief`: without its files. */
+const readable = (ctx: Context, message: Message, hash: string, key: CryptoKey, text: string, brief: boolean): Step<unknown, Ready> =>
+    look((state) => {
+        const mark = markOf(ctx, state, message, hash);
+        const linked = text === "" ? [] : embedLinks(text);
+        const base: Message = {
+            ...message, ...(text === "" ? {} : mentions(ctx, message, text)),
+            content: text === "" ? mark + SMALL : mark + text,
+        };
+        const files = brief ? [] : message.attachments ?? [];
+        return Promise.all(files.map((f) => openAttachment(ctx, key, hash, message, f))).then((opened) => ({
+            message: {
+                ...base,
+                embeds: [...linked.map((l) => l.embed), ...opened.flatMap((o) => o.embed ?? [])],
+                ...(!brief && { attachments: opened.flatMap((o) => o.attachment ?? []) }),
+            },
+            loads: [
+                ...linked.flatMap((l) => l.load ? [loadEmbed(l.embed, l.load)] : []),
+                ...opened.flatMap((o) => o.load ?? []),
+            ],
+        }));
+    });
+
+/** Loads the rest of a message once it is shown. */
+const loadRest = (ctx: Context, brief: boolean): Step<Ready, Message> => (tx) => {
+    const { message, loads } = tx.value;
+    const shows = { embeds: message.embeds ?? [], attachments: brief ? [] : message.attachments ?? [] };
+    const load = () => {
+        loadAll(ctx, shows, loads, (now) => update(ctx, {
+            ...message, embeds: [...now.embeds], ...(!brief && { attachments: [...now.attachments] }),
+        })).catch(() => undefined);
+    };
+    return Promise.resolve(give(
+        loads.length === 0 ? tx : after(tx, () => whenShown(ctx, message.id, load)), message));
+};
+
+const withKey = (ctx: Context, message: Message, { hash, body }: Encrypted, key: CryptoKey, brief: boolean): Step<unknown, Message> => (tx) =>
+    decode(key, body).then(
+        (text) => readable(ctx, message, hash, key, text, brief)(tx)
+            .then(noted(ctx, message, hash))
+            .then(loadRest(ctx, brief)),
+        () => unreadable(message)(tx)
+            .then(noted(ctx, message, hash)));
 
 const decrypt = (ctx: Context, message: Message, parsed: Encrypted, brief: boolean): Step<unknown, Message> => (tx) => {
-    const { hash, body } = parsed;
     ctx.encrypted.add(message.id);
-    const noted = (t: Tx<unknown>) => changed(watchKey(ctx, t, message, hash), seen(hash, Date.now()), true);
-    return keyOf(tx.state, hash).then((key) => {
-        if (key === null) return withoutKey(ctx, tx, message, hash);
-        return decode(key, body).then((text): Tx<Message> | Promise<Tx<Message>> => {
-            const { entry, different } = compareKeys(tx.state, hash, message.channel_id);
-            const name = formatDescriptor(ctx.discord, entry.d).replace(/ /g, "_").replace(/\W/g, "");
-            const mark = different ? `<:ENC_${name}:611264394747183115>` : ENC;
-            const linked = text === "" ? [] : embedLinks(text);
-            const base: Message = {
-                ...message, ...(text === "" ? {} : mentions(ctx, message, text)),
-                content: text === "" ? mark + SMALL : mark + text,
-                embeds: linked.map((l) => l.embed),
-            };
-            const files = brief ? [] : message.attachments ?? [];
-            return Promise.all(files.map((f) => openAttachment(ctx, key, hash, message, f))).then((opened) => {
-                const embeds: Embed[] = [...base.embeds!, ...opened.flatMap((o) => o.embed ?? [])];
-                const attachments = opened.flatMap((o) => o.attachment ?? []);
-                const loads: Load[] = [
-                    ...linked.flatMap((l) => l.load ? [loadEmbed(l.embed, l.load)] : []),
-                    ...opened.flatMap((o) => o.load ?? []),
-                ];
-                const complete: Message = { ...base, embeds, ...(!brief && { attachments }) };
-                const result = give(noted(tx), complete);
-                return loads.length === 0 ? result : after(result, () => whenShown(ctx, message.id, () => {
-                    loadAll(ctx, { embeds, attachments }, loads, (now) => update(ctx, { ...complete, embeds: [...now.embeds], ...(!brief && { attachments: [...now.attachments] }) }))
-                        .catch(() => undefined);
-                }));
-            });
-        }, () => give(noted(tx), { ...message, content: INVALID, embeds: [], attachments: [] }));
-    });
+    return keyOf(tx.state, parsed.hash)
+        .then((key) => key === null
+            ? withoutKey(ctx, message, parsed.hash)(tx)
+            : withKey(ctx, message, parsed, key, brief)(tx));
 };
+
+/** A message that stays as it is. */
+const asItIs = <A>(message: Message): Step<A, Message> => (tx) => Promise.resolve(give(tx, message));
 
 /** A message as it is to be shown, with the one it replies to. */
 const decryptAll = (ctx: Context, message: Message, brief = false): Step<unknown, Message> => (tx) => {
     const parsed = parse(message);
     const reply = message.referenced_message;
     const own: Step<unknown, Message> = parsed?.kind === "encrypted"
-        ? decrypt(ctx, message, parsed, brief) : (t) => give(t, message);
+        ? decrypt(ctx, message, parsed, brief) : asItIs(message);
     if (!reply || parse(reply)?.kind !== "encrypted") return own(tx);
-    return Promise.resolve(fork([own, decryptAll(ctx, reply, true)])(tx))
-        .then((both) => give(both, { ...both.value[0], referenced_message: both.value[1] }));
+    return fork([own, decryptAll(ctx, reply, true)])(tx)
+        .then(look((_, [shownMessage, referenced_message]) => ({ ...shownMessage, referenced_message })));
 };
 
 // --- messages the key of which is not here ------------------------------------------
@@ -246,8 +295,8 @@ const showAll = (ctx: Context, messages: readonly Message[]): Promise<(Message |
     const claimed = messages.map((m) => concerns(m) ? systemMessage(ctx, m) : m);
     return Promise.all(claimed.map((m) => awaitKey(ctx, m)))
         .then((deleted) => ctx.store.run((start) => start
-            .then(fork(claimed.map((m) => concerns(m) ? decryptAll(ctx, m) : (tx: Tx<void>) => give(tx, m))))
-            .then((tx) => give(tx, tx.value.map((m, i) => deleted[i] ? null : pinged(ctx, m))))));
+            .then(fork<void, Message>(claimed.map((m) => concerns(m) ? decryptAll(ctx, m) : asItIs(m))))
+            .then(look((_, ready) => ready.map((m, i) => deleted[i] ? null : pinged(ctx, m))))));
 };
 
 /** The user's own words to be pinged on. */

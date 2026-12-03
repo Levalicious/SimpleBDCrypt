@@ -129,7 +129,8 @@ export interface Tx<T> {
     readonly changes: readonly Change[];
     readonly effects: readonly Effect[];
 }
-export type Step<A, B> = (tx: Tx<A>) => Tx<B> | Promise<Tx<B>>;
+/** One link of a chain: `.then(step)`. */
+export type Step<A, B> = (tx: Tx<A>) => Promise<Tx<B>>;
 
 // --- steps -----------------------------------------------------------------
 
@@ -151,12 +152,23 @@ export const changed = <T>(tx: Tx<T>, apply: Apply, lazy = false): Tx<T> =>
 export const after = <T>(tx: Tx<T>, run: () => unknown, undo?: Apply): Tx<T> =>
     ({ ...tx, effects: [...tx.effects, { run, undo }] });
 
+/** A step that changes the state. The value goes on. */
+export const change = <A>(f: (value: A) => Apply, lazy = false): Step<A, A> =>
+    (tx) => Promise.resolve(changed(tx, f(tx.value), lazy));
+
+/** A step that adds an effect. The value goes on. */
+export const effect = <A>(run: (value: A) => unknown): Step<A, A> =>
+    (tx) => Promise.resolve(after(tx, () => run(tx.value)));
+
+/** The step that ends a chain nobody needs the value of. */
+export const forget: Step<unknown, void> = (tx) => Promise.resolve(give(tx, undefined));
+
 /**
  * The steps at the same time, all from the same Tx. Their changes are joined in
  * the order the steps are listed, whichever finishes first.
  */
 export const fork = <A, B>(steps: readonly Step<A, B>[]): Step<A, B[]> => (tx) =>
-    Promise.all(steps.map((step) => Promise.resolve(step({ ...tx, changes: [], effects: [] }))))
+    Promise.all(steps.map((step) => step({ ...tx, changes: [], effects: [] })))
         .then((done) => {
             const changes = done.flatMap((d) => d.changes);
             return {

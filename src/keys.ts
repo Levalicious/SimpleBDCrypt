@@ -1,8 +1,8 @@
 import crypt from "./crypt";
 import { util, type Bytes, type ByteSource } from "./util";
 import {
-    Conflict, PERSONAL, both, changed, drop, give, inDb, put, sameLock,
-    type Apply, type Db, type KeyEntry, type KeyRotator, type KeyType, type State, type Step, type Tx,
+    Conflict, GROUP, PERSONAL, both, change, changed, drop, forget, give, inDb, put, sameLock,
+    type Apply, type Db, type KeyEntry, type KeyRotator, type KeyType, type State, type Step,
 } from "./state";
 
 const CACHE = 200;
@@ -60,10 +60,15 @@ export const saveKey = <A>(bytes: ByteSource, t: KeyType, d: string, hidden: boo
         .then(([digest, k]) => {
             const hash = util.BytesToBase64(digest);
             const now = Date.now();
-            const entry: KeyEntry = { t, d, r: now, l: now, h: hidden || t > 1 ? 1 : 0, k };
-            return give(changed(tx, both(sameLock(tx.state), inDb((db) =>
-                db.keys[hash] ? db : { ...db, keys: put(db.keys, hash, entry) }))), hash);
+            return give(changed(tx, both(sameLock(tx.state),
+                addKey(hash, { t, d, r: now, l: now, h: hidden || t > 1 ? 1 : 0, k }))), hash);
         });
+
+const addKey = (hash: string, entry: KeyEntry): Apply => inDb((db) =>
+    db.keys[hash] ? db : { ...db, keys: put(db.keys, hash, entry) });
+
+const rename = (db: Db, hash: string, d: string): Db =>
+    ({ ...db, keys: put(db.keys, hash, { ...db.keys[hash], d }) });
 
 const replaceInChannels = (db: Db, from: string | undefined, to: string): Db => ({
     ...db,
@@ -76,14 +81,15 @@ const OLD_PERSONAL = "Old personal key";
 /** A new personal key, taking the old one's place in every channel. */
 export const newPersonalKey = <A>(): Step<A, string> => (tx) => {
     const old: string | undefined = tx.state.db.personalKeyHash;
-    return Promise.resolve(saveKey<A>(crypt.aes.getRandomBytes(32), PERSONAL, "#Your personal key#")(tx))
-        .then((added) => changed(added, inDb((db) => {
-            if (db.personalKeyHash !== old) throw new Conflict("the personal key changed");
-            const renamed = old && db.keys[old]
-                ? { ...db, keys: put(db.keys, old, { ...db.keys[old], d: OLD_PERSONAL }) } : db;
-            return { ...replaceInChannels(renamed, old, added.value), personalKeyHash: added.value };
-        })));
+    return saveKey<A>(crypt.aes.getRandomBytes(32), PERSONAL, "#Your personal key#")(tx)
+        .then(change((hash) => becomePersonal(old, hash)));
 };
+
+const becomePersonal = (old: string | undefined, hash: string): Apply => inDb((db) => {
+    if (db.personalKeyHash !== old) throw new Conflict("the personal key changed");
+    const renamed = old && db.keys[old] ? rename(db, old, OLD_PERSONAL) : db;
+    return { ...replaceInChannels(renamed, old, hash), personalKeyHash: hash };
+});
 
 export const describeKey = (hash: string, descriptor: string): Apply => inDb((db) => db.keys[hash]
     ? { ...db, keys: put(db.keys, hash, { ...db.keys[hash], d: descriptor.replace(/[`\r\n]/g, "").slice(0, 250) }) }
@@ -97,19 +103,21 @@ const without = <T>(table: Readonly<Record<string, T>> | undefined, name: string
     return Object.keys(rest).length ? rest : undefined;
 };
 
-/** Deletes a key; its channels go to the personal key. */
+/** Deletes a key; its channels go to the personal key. That one is replaced instead. */
 export const deleteKey = (hash: string): Step<void, void> => (tx) =>
     hash === tx.state.db.personalKeyHash
-        ? Promise.resolve(newPersonalKey<void>()(tx)).then((added) => give(added, undefined))
-        : changed(tx, inDb((db) => {
-            if (hash === db.personalKeyHash) throw new Conflict("it became the personal key");
-            const moved = replaceInChannels(db, hash, db.personalKeyHash);
-            return {
-                ...moved, keys: drop(db.keys, hash),
-                trustedKeys: without(db.trustedKeys, hash),
-                keyRotators: without(db.keyRotators, hash),
-            };
-        }));
+        ? newPersonalKey<void>()(tx).then(forget)
+        : change<void>(() => dropKey(hash))(tx);
+
+const dropKey = (hash: string): Apply => inDb((db) => {
+    if (hash === db.personalKeyHash) throw new Conflict("it became the personal key");
+    return {
+        ...replaceInChannels(db, hash, db.personalKeyHash),
+        keys: drop(db.keys, hash),
+        trustedKeys: without(db.trustedKeys, hash),
+        keyRotators: without(db.keyRotators, hash),
+    };
+});
 
 export const trusts = (db: Db, hash: string): boolean => !!db.trustedKeys?.[hash];
 
@@ -124,18 +132,25 @@ export const toggleTrusted = (hash: string): Apply => inDb((db) => {
 // --- the key-exchange key pair -----------------------------------------------
 
 export const newDhKeys = <A>(): Step<A, void> => (tx) =>
-    crypt.dh.generateKeys().then(({ privateKey, publicKey }) => Promise.all([
-        crypt.dh.exportPrivateKey(privateKey).then(
-            (bytes): [ByteSource, boolean] => [bytes, false],
-            () => crypt.dh.exportPrivateKeyFallback(privateKey)
-                .then((bytes): [ByteSource, boolean] => [bytes, true]))
-            .then(([bytes, fallback]) => lock(tx.state, bytes)
-                .then((stored): [string, boolean] => [stored, fallback])),
-        crypt.dh.exportPublicKey(publicKey).then(util.BytesToBase64),
-    ])).then(([[dhPrivateKey, fallback], dhPublicKey]) =>
-        give(changed(tx, both(sameLock(tx.state), inDb((db) => ({
-            ...db, dhPrivateKey, dhPublicKey, dhPrivateKeyFallback: fallback || undefined,
-        })))), undefined));
+    crypt.dh.generateKeys()
+        .then(({ privateKey, publicKey }) => Promise.all([
+            lockPrivate(tx.state, privateKey),
+            crypt.dh.exportPublicKey(publicKey).then(util.BytesToBase64),
+        ]))
+        .then(([locked, dhPublicKey]) => changed(tx, both(sameLock(tx.state),
+            inDb((db) => ({ ...db, ...locked, dhPublicKey })))))
+        .then(forget);
+
+/** What the database keeps of the private key. */
+const lockPrivate = (state: State, own: CryptoKey): Promise<Pick<Db, "dhPrivateKey" | "dhPrivateKeyFallback">> =>
+    exportPrivate(own).then(({ bytes, fallback }) => lock(state, bytes)
+        .then((dhPrivateKey) => ({ dhPrivateKey, dhPrivateKeyFallback: fallback || undefined })));
+
+/** Not every system exports it the usual way. */
+const exportPrivate = (own: CryptoKey): Promise<{ bytes: ByteSource; fallback: boolean }> =>
+    crypt.dh.exportPrivateKey(own).then(
+        (bytes) => ({ bytes, fallback: false }),
+        () => crypt.dh.exportPrivateKeyFallback(own).then((bytes) => ({ bytes, fallback: true })));
 
 export const dhPrivateKey = (state: State): Promise<CryptoKey> =>
     unlock(state, state.db.dhPrivateKey).then(state.db.dhPrivateKeyFallback
@@ -155,24 +170,36 @@ export const untilRotation = ({ start, interval }: KeyRotator, now: number): num
 /** Replaces a key with the next of its rotation, giving the new one's hash. */
 export const rotateKey = (hash: string, now: number): Step<void, string | null> => (tx) => {
     const rotator = tx.state.db.keyRotators?.[hash];
-    if (!rotator) return give(tx, null);
+    if (!rotator) return Promise.resolve(give(tx, null));
     const old = tx.state.db.keys[hash];
-    if (!old) return give(changed(tx, inDb((db) => ({ ...db, keyRotators: without(db.keyRotators, hash) }))), null);
+    if (!old) return Promise.resolve(give(changed(tx, dropRotator(hash)), null));
     const count = Math.floor((now - rotator.start) / rotator.interval);
+    return nextInRotation(tx.state, rotator, count)
+        .then((bytes) => saveKey<void>(bytes, GROUP, numbered(old.d, count), old.h)(tx))
+        .then(change((next) => rotated(hash, rotator, next)));
+};
+
+/** The same for everyone who has the same seed and key pair. */
+const nextInRotation = (state: State, rotator: KeyRotator, count: number): Promise<ArrayBuffer> => {
     const seed = util.Base64ToBytes(rotator.seed);
     const view = new DataView(seed.buffer);
     view.setUint32(0, view.getUint32(0, true) ^ count, true);
-    const name = `${/^(.*?)(?: +\d+)?$/.exec(old.d)?.[1] ?? old.d} ${count}`;
-    return unlock(tx.state, tx.state.db.dhPrivateKey)
-        .then((secret) => crypt.hash.sha512_256(util.ConcatBuffers(seed, secret)))
-        .then((bytes) => saveKey<void>(bytes, 1, name, old.h)(tx))
-        .then((added: Tx<string>) => changed(added, inDb((db) => {
-            if (db.keyRotators?.[hash] !== rotator || !db.keys[hash])
-                throw new Conflict("the rotation changed");
-            const renamed = { ...db, keys: put(db.keys, hash, { ...db.keys[hash], d: "Rotated " + db.keys[hash].d }) };
-            return {
-                ...replaceInChannels(renamed, hash, added.value),
-                keyRotators: put(drop(db.keyRotators, hash), added.value, rotator),
-            };
-        })));
+    return unlock(state, state.db.dhPrivateKey)
+        .then((secret) => crypt.hash.sha512_256(util.ConcatBuffers(seed, secret)));
 };
+
+/** A name with this number, in place of the one it may have. */
+const numbered = (name: string, count: number): string =>
+    `${/^(.*?)(?: +\d+)?$/.exec(name)?.[1] ?? name} ${count}`;
+
+const dropRotator = (hash: string): Apply =>
+    inDb((db) => ({ ...db, keyRotators: without(db.keyRotators, hash) }));
+
+const rotated = (hash: string, rotator: KeyRotator, next: string): Apply => inDb((db) => {
+    if (db.keyRotators?.[hash] !== rotator || !db.keys[hash])
+        throw new Conflict("the rotation changed");
+    return {
+        ...replaceInChannels(rename(db, hash, "Rotated " + db.keys[hash].d), hash, next),
+        keyRotators: put(drop(db.keyRotators, hash), next, rotator),
+    };
+});
