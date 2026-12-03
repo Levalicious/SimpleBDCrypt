@@ -6,7 +6,7 @@ import crypt from "../src/crypt";
 import { util } from "../src/util";
 import { checks, ok } from "./lib/check";
 import { usePage, wait } from "./lib/page";
-import { joinNew, joinOld, world } from "./lib/world";
+import { joinNew, joinOld, setting, world } from "./lib/world";
 
 const key32 = () => crypt.aes.getRandomBytes(32);
 
@@ -56,4 +56,17 @@ checks(async () => {
     else ok("the same: " + name, was === is, { was, is });
     o.close(); n.close();
   }
+  // the same servers are never encrypted in; the old plugin goes by the server being looked at
+  const listed = "430057166368407584", was = setting.channel;
+  for (const guild_id of [listed, "9"]) {
+    setting.channel = { id: "555", type: 0, guild_id, name: "gen" };
+    const w = world(), db = { ...st.db, channels: { "555": { k: st.db.personalKeyHash, e: 1, l: 1, d: "x" } } };
+    const o = await joinOld("11", "22", w.wire, structuredClone(db)), n = await joinNew("11", "22", w.wire, { ...st, db: structuredClone(db) });
+    for (const p of [o, n]) { p.dispatch({ type: "CHANNEL_SELECT", channelId: "555", guildId: guild_id }); await wait(20); await p.say("hi", "555"); await wait(60); }
+    const kinds = w.sent.map((m: any) => m.content === "hi" ? "plain" : /^[⠀-⣿]/.test(m.content) ? "encrypted" : m.content || "encrypted in an embed");
+    ok(guild_id === listed ? "in a listed server both send plain texts" : "in another both encrypt",
+        kinds.join() === (guild_id === listed ? "plain,plain" : "encrypted,encrypted"), kinds);
+    o.close(); n.close();
+  }
+  setting.channel = was;
 });

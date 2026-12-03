@@ -29,7 +29,7 @@ const channelOf = (other: string) => (id: string) =>
 export interface Wire { send(from: string, packet: any, done: (result: any) => void): void }
 export interface Person {
     kind: "old" | "new"; me: string; seen: Map<string, any>; asks: string[]; readonly db: any;
-    dispatch(event: any): any; say(text: string): any; start(): any; share(hash: string): any;
+    dispatch(event: any): any; say(text: string, channelId?: string): any; start(): any; share(hash: string): any;
     lock(on: number): void; setYes(yes: boolean): void; close(): void;
     /** the old plugin's insides */
     old?: any;
@@ -104,7 +104,7 @@ export const joinOld = async (me: string, other: string, wire: Wire, db: any, pa
     return {
         kind: "old", me, seen, asks, old, get db() { return old.db; },
         dispatch: (e) => dispatcher.dispatch(e),
-        say: (content) => queue.enqueue({ type: 0, message: { channelId: DM, content } }, () => {}),
+        say: (content, channelId = DM) => queue.enqueue({ type: 0, message: { channelId, content } }, () => {}),
         start: () => old.utils.InitKeyExchange({ id: other }),
         share: (hash) => old.utils.ShareKey(hash, DM),
         lock: (on) => { old.utils.GetOrCreateChannelConfig(DM).e = on; },
@@ -157,7 +157,7 @@ export const joinNew = async (me: string, other: string, wire: Wire, state: Stat
     return {
         kind: "new", me, seen, asks, ctx, get db() { return store.db; },
         dispatch: (e) => discord.dispatcher.dispatch(e),
-        say: (content) => discord.queue.enqueue({ type: 0, message: { channelId: DM, content, nonce: "1" } }, () => {}),
+        say: (content, channelId = DM) => discord.queue.enqueue({ type: 0, message: { channelId, content, nonce: "1" } }, () => {}),
         start: () => startExchange(ctx, user(other)),
         share: (hash) => shareKey(ctx, hash, DM),
         lock: (on) => store.apply(configure(discord, DM, { e: on })),

@@ -6,7 +6,7 @@ declare const require: any, process: any;
 const fs = require("fs"), path = require("path");
 
 const root = path.join(process.env.TESTS, "..");
-const FILE = path.join(root, "SimpleBDCrypt.plugin.js");
+const FILE: string = process.env.PLUGIN ?? path.join(root, "SimpleBDCrypt.plugin.js");
 const text: string = fs.readFileSync(FILE, "utf8");
 const pack = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 

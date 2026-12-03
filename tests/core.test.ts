@@ -13,6 +13,7 @@ import { encode, msg } from "../src/message";
 import { encryptName } from "../src/files";
 import { Gate } from "../src/gate";
 import { addCommands } from "../src/console";
+import { menuModel } from "../src/menu";
 import { blacklisted } from "../src/channels";
 import { readBlacklist, BLACKLIST } from "../src/blacklist";
 import crypt from "../src/crypt";
@@ -195,6 +196,28 @@ checks(async () => {
   // lists and commands
   ok("the blacklist file is read", JSON.stringify(readBlacklist("430 owner\n703E x\nfoo")) === '{"430":1,"703":2}');
   ok("...and the built-in one is used", BLACKLIST["430057166368407584"] === 1 && blacklisted(st, "703223547039842324") === 1 && blacklisted(st, "1") === 0);
+  // servers known to ban for encryption: 1 never encrypts, 2 does
+  for (const rule of [0, 1, 2] as const) {
+    const T = ["a server not listed: ", "a server that never encrypts: ", "a listed server that does: "][rule], on = rule !== 1;
+    const state = { ...st, session: { ...st.session, blacklist: rule ? { "9": rule } : {} }, db: { ...st.db, channels: { "555": { k: st.db.personalKeyHash, e: 1, l: 1 }, dm: { k: st.db.personalKeyHash, e: 1, l: 1 } } } };
+    const bw = world(), P = bw.join("pat", "quinn", state), { queue, http, cloudUpload, uploader } = P.ctx.discord;
+    const send = (channelId: string, over: any = {}, type = 0) => queue.enqueue({ type, message: { channelId, content: "hi", nonce: "n", ...over } }, () => {});
+    const last = () => bw.sent.at(-1)!.content;
+    await send("555"); ok(T + (on ? "a text is encrypted" : "a text is sent as it is"), on ? /^[⠀-⣿]/.test(last()) : last() === "hi", last());
+    await send("dm"); ok(T + "elsewhere the lock still counts", /^[⠀-⣿]/.test(last()), last());
+    const file = () => Object.assign(Object.create(cloudUpload.prototype), { channelId: "555", filename: "f.txt", item: { file: new File(["abc"], "f.txt") } });
+    const up = file(); await up.upload(); ok(T + (on ? "a file is encrypted" : "a file goes up as it is"), !!up.ENCRYPTED_FILE === on);
+    const loose = await Object.create(uploader.prototype).uploadFiles([file()]).then(() => true, () => false);
+    ok(T + (on ? "a file added before the lock is stopped" : "no file is stopped"), loose === !on);
+    const post = await http.post({ url: "/channels/555/threads", body: { message: { content: "x" } } }).then(() => true, () => false);
+    ok(T + (on ? "a forum post is stopped" : "a forum post is not"), post === !on);
+    P.ctx.encrypted.add("77"); await send("555", { messageId: "77" }, 1); const edit = bw.sent.at(-1)!.content;
+    ok(T + "a message that was encrypted stays so when edited", /^[⠀-⣿]/.test(edit), edit);
+    P.ctx.store.apply((x: any) => ({ ...x, session: { ...x.session, channelId: "555" } }));
+    const menu = menuModel(P.ctx, async () => null);
+    ok(T + "the lock button shows it", menu.encrypting() === on);
+    menu.toggle(); ok(T + (on ? "the lock button works" : "the lock button does nothing"), P.ctx.store.db.channels["555"].e === (on ? 0 : 1));
+  }
   (globalThis as any).window = globalThis; addCommands(A.ctx); const W: any = globalThis;
   W.SdcSetPingOn("/hey/i"); ok("SdcSetPingOn", A.ctx.store.db.pingOn === "/hey/i"); W.SdcSetPingOn(); ok("...and off", !A.ctx.store.db.pingOn);
   A.ctx.store.apply(configure(A.ctx.discord, "555", { k: g })); A.ctx.store.apply((x: any) => ({ ...x, session: { ...x.session, channelId: "555" } }));

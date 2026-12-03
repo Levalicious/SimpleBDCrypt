@@ -31,8 +31,7 @@ yarn install
 yarn build
 ```
 
-This makes `SimpleBDCrypt.plugin.js`. On Linux, `yarn run test` builds it and
-copies it to the plugins folder for you.
+This makes `SimpleBDCrypt.plugin.js`. Copy it to the plugins folder.
 
 ## Use
 
@@ -91,12 +90,16 @@ Servers listed in `src/blacklist.txt` are never encrypted.
 yarn run check    # types
 yarn lint         # oxlint
 yarn build        # types, then SimpleBDCrypt.plugin.js
-yarn test        # all tests; needs a build
-yarn test core   # only tests/core.test.ts
+yarn test         # tests that a change could affect; needs a build
+yarn test --all   # all tests
+yarn test core    # only tests/core.test.ts
+yarn bisect core  # which change since the last commit makes it fail
 ```
 
 The tests run SimpleBDCrypt beside SimpleDiscordCrypt, so a change that stops
 the two from understanding each other fails.
+
+`yarn bisect core v0.0.1` looks at the changes since `v0.0.1` instead.
 
 To release a version, set it in both `package.json` and `src/meta.txt`, commit,
 then push a tag with the same number:
