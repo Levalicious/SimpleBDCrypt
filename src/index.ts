@@ -4,7 +4,7 @@ export default class SimpleBDCrypt implements BetterDiscord.PluginInstance {
     constructor(private meta: BetterDiscord.Addon) {}
      
     start() {
-      const log = (...x: any[]) => BdApi.Logger.log(this.meta.name, ...x);
+      // const log = (...x: any[]) => BdApi.Logger.log(this.meta.name, ...x);
       hookSend(this.meta.name);
     }
      

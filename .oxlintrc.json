@@ -1,0 +1,8 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": ["typescript", "unicorn", "oxc", "promise"],
+    "categories": { "correctness": "error", "suspicious": "warn" },
+    "options": { "typeAware": true },
+    "env": { "browser": true, "es2022": true },
+    "ignorePatterns": ["node_modules/", "SimpleBDCrypt.plugin.js"]
+}
