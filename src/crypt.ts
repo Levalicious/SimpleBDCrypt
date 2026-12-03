@@ -1,72 +1,64 @@
-import { util, type ByteSource } from "./util";
+import { util, type Bytes, type ByteSource } from "./util";
 import { pack } from "./pack";
 
-export const crypt = {
-    hash: {
-      sha512: async (buffer: BufferSource) => await crypto.subtle.digest('SHA-512', buffer),
-      sha512_128: async (buffer: BufferSource) =>
-        (await crypto.subtle.digest('SHA-512', buffer)).slice(0, 16),
-      sha512_128str: async function (str: string) {
-        return await this.sha512_128(util.StringToUtf8Bytes(str));
-      },
-      sha512_256: async (buffer: BufferSource) =>
-        (await crypto.subtle.digest('SHA-512', buffer)).slice(0, 32),
-      sha512_256str: async function (str: string) {
-        return await this.sha512_256(util.StringToUtf8Bytes(str));
-      },
+const P521 = { name: "ECDH", namedCurve: "P-521" };
+const subtle = crypto.subtle;
+
+const hash = {
+    sha512: (buffer: BufferSource): Promise<ArrayBuffer> => subtle.digest("SHA-512", buffer),
+    sha512_128: (buffer: BufferSource): Promise<ArrayBuffer> =>
+        hash.sha512(buffer).then((h) => h.slice(0, 16)),
+    sha512_128str: (str: string): Promise<ArrayBuffer> =>
+        hash.sha512_128(util.StringToUtf8Bytes(str)),
+    sha512_256: (buffer: BufferSource): Promise<ArrayBuffer> =>
+        hash.sha512(buffer).then((h) => h.slice(0, 32)),
+    sha512_256str: (str: string): Promise<ArrayBuffer> =>
+        hash.sha512_256(util.StringToUtf8Bytes(str)),
+};
+
+const aes = {
+    getRandomBytes: (n: number): Bytes => crypto.getRandomValues(new Uint8Array(n)),
+    getRandomUints: (n: number) => crypto.getRandomValues(new Uint32Array(n)),
+    importKey: (buffer: BufferSource): Promise<CryptoKey> =>
+        subtle.importKey("raw", buffer, "AES-CBC", false, ["encrypt", "decrypt"]),
+    encrypt: (key: CryptoKey, buffer: BufferSource): Promise<Bytes> => {
+        const iv = aes.getRandomBytes(16);
+        return subtle.encrypt({ name: "AES-CBC", iv }, key, buffer)
+            .then((encrypted) => util.ConcatBuffers(iv, encrypted));
     },
+    decrypt: (key: CryptoKey, buffer: ByteSource): Promise<ArrayBuffer> =>
+        subtle.decrypt({ name: "AES-CBC", iv: buffer.slice(0, 16) }, key, buffer.slice(16)),
+    encryptString: (key: CryptoKey, str: string): Promise<Bytes> =>
+        aes.encrypt(key, util.StringToUtf8Bytes(str)),
+    decryptString: (key: CryptoKey, buffer: ByteSource): Promise<string> =>
+        aes.decrypt(key, buffer).then((bytes) => util.Utf8BytesToString(bytes)),
+    encryptCompressString: (key: CryptoKey, str: string): Promise<Bytes> =>
+        pack.TryCompress(util.StringToUtf8Bytes(str).buffer)
+            .then((buffer) => aes.encrypt(key, buffer)),
+    decryptDecompressString: (key: CryptoKey, data: ByteSource): Promise<string> =>
+        aes.decrypt(key, data)
+            .then(pack.TryDecompress)
+            .then((bytes) => util.Utf8BytesToString(bytes)),
+};
 
-    aes: {
-      getRandomBytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
-      getRandomUints: (n: number) => crypto.getRandomValues(new Uint32Array(n)),
-      importKey: async (buffer: BufferSource) =>
-        await crypto.subtle.importKey('raw', buffer, 'AES-CBC', false, [
-          'encrypt',
-          'decrypt',
-        ]),
-      encrypt: async function (key: CryptoKey, buffer: BufferSource) {
-        let initializationVector = this.getRandomBytes(16);
-        let encryptedBuffer = await crypto.subtle.encrypt(
-          { name: 'AES-CBC', iv: initializationVector },
-          key,
-          buffer
-        );
-        return util.ConcatBuffers(initializationVector, encryptedBuffer);
-      },
-      decrypt: async function (key: CryptoKey, buffer: ByteSource) {
-        let initializationVector = buffer.slice(0, 16);
-        let encryptedBuffer = buffer.slice(16);
-        return await crypto.subtle.decrypt(
-          { name: 'AES-CBC', iv: initializationVector },
-          key,
-          encryptedBuffer
-        );
-      },
-      encryptString: async function (key: CryptoKey, str: string) {
-        let bytes = util.StringToUtf8Bytes(str);
-        return await this.encrypt(key, bytes);
-      },
-      decryptString: async function (key: CryptoKey, buffer: ByteSource) {
-        let bytes = await this.decrypt(key, buffer);
-        return util.Utf8BytesToString(bytes);
-      },
-      encryptCompressString: async function (key: CryptoKey, str: string) {
-        let buffer = await pack.TryCompress(
-          util.StringToUtf8Bytes(str).buffer
-        );
-        return await this.encrypt(key, buffer);
-      },
-      decryptDecompressString: async function (key: CryptoKey, data: ByteSource) {
-        let buffer = await pack.TryDecompress(
-          await this.decrypt(key, data)
-        );
-        return util.Utf8BytesToString(buffer);
-      },
-    }
-  };
+const dh = {
+    generateKeys: (): Promise<CryptoKeyPair> =>
+        subtle.generateKey(P521, true, ["deriveBits"]),
+    importPublicKey: (buffer: BufferSource): Promise<CryptoKey> =>
+        subtle.importKey("raw", buffer, P521, false, []),
+    importPrivateKey: (buffer: BufferSource): Promise<CryptoKey> =>
+        subtle.importKey("pkcs8", buffer, P521, false, ["deriveBits"]),
+    importPrivateKeyFallback: (buffer: ByteSource): Promise<CryptoKey> =>
+        Promise.resolve(buffer)
+            .then((b) => JSON.parse(util.Utf8BytesToString(b)))
+            .then((jwk) => subtle.importKey("jwk", jwk, P521, false, ["deriveBits"])),
+    exportPublicKey: (key: CryptoKey): Promise<ArrayBuffer> => subtle.exportKey("raw", key),
+    exportPrivateKey: (key: CryptoKey): Promise<ArrayBuffer> => subtle.exportKey("pkcs8", key),
+    exportPrivateKeyFallback: (key: CryptoKey): Promise<Bytes> =>
+        subtle.exportKey("jwk", key).then((jwk) => util.StringToUtf8Bytes(JSON.stringify(jwk))),
+    getSecret: (privateKey: CryptoKey, publicKey: CryptoKey): Promise<ArrayBuffer> =>
+        subtle.deriveBits({ name: "ECDH", public: publicKey }, privateKey, 256),
+};
 
-
-
-
-
-
+const crypt = { hash, aes, dh };
+export default crypt;

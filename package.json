@@ -1,14 +1,20 @@
 {
-	"name": "SimpleBDCrypt",
-	"version": "0.0.1",
-	"scripts": {
+    "name": "SimpleBDCrypt",
+    "version": "0.0.1",
+    "scripts": {
         "check": "tsc",
         "build": "tsc && node build.mjs",
-        "test": "tsc && node build.mjs && cp SimpleBDCrypt.plugin.js ~/.config/BetterDiscord/plugins/"
+        "lint": "oxlint",
+        "test": "node tests/run.mjs",
+        "bisect": "node tests/bisect.mjs"
     },
     "devDependencies": {
-        "typescript": "7.0.2",
         "@betterdiscord/types": "1.14.5",
-        "esbuild": "0.28.2"
+        "@napi-rs/canvas": "1.2.1",
+        "esbuild": "0.28.2",
+        "jsdom": "31.0.1",
+        "oxlint": "1.96.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "7.0.2"
     }
 }
