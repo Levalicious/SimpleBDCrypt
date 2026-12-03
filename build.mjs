@@ -9,6 +9,7 @@ await build({
     target: "es2022",
     outfile: "SimpleBDCrypt.plugin.js",
     charset: "utf8",
+    loader: { ".txt": "text" },
     banner: { js: readFileSync("src/meta.txt", "utf8") },
     footer: { js: "module.exports = module.exports.default;" },
 });

@@ -6,10 +6,10 @@ export const util = {
     utf8decoder: new TextDecoder(),
 
     StringToUtf8Bytes: function (str: string): Bytes {
-      return this.utf8encoder.encode(str);
+      return util.utf8encoder.encode(str);
     },
     Utf8BytesToString: function (buffer: ByteSource): string {
-      return this.utf8decoder.decode(buffer);
+      return util.utf8decoder.decode(buffer);
     },
 
     BytesToBase64: (buffer: ByteSource): string =>
@@ -18,13 +18,13 @@ export const util = {
       Uint8Array.from(atob(str), (c) => c.charCodeAt(0)),
 
     BytesToBase64url: function (buffer: ByteSource): string {
-      return this.BytesToBase64(buffer)
+      return util.BytesToBase64(buffer)
         .replace(/=/g, '')
         .replace(/\+/g, '-')
         .replace(/\//g, '_');
     },
     Base64urlToBytes: function (str: string): Bytes {
-      return this.Base64ToBytes(
+      return util.Base64ToBytes(
         str.replace(/\-/g, '+').replace(/_/g, '/')
       );
     },
