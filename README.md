@@ -19,16 +19,20 @@ Early and lightly tested. Keep a backup of your database.
 
 ## Install
 
-You need [Node.js](https://nodejs.org) and [Yarn](https://yarnpkg.com).
+Download `SimpleBDCrypt.plugin.js` from the
+[releases](https://github.com/Levalicious/SimpleBDCrypt/releases) and put it in
+BetterDiscord's plugins folder, then turn the plugin on in Discord's settings.
+
+Or build it yourself. You need [Node.js](https://nodejs.org) and
+[Yarn](https://yarnpkg.com).
 
 ```bash
 yarn install
 yarn build
 ```
 
-Copy `SimpleBDCrypt.plugin.js` to BetterDiscord's plugins folder, then turn the
-plugin on in Discord's settings. On Linux, `yarn run test` builds it and copies
-it for you.
+This makes `SimpleBDCrypt.plugin.js`. On Linux, `yarn run test` builds it and
+copies it to the plugins folder for you.
 
 ## Use
 
@@ -87,7 +91,22 @@ Servers listed in `src/blacklist.txt` are never encrypted.
 yarn run check    # types
 yarn lint         # oxlint
 yarn build        # types, then SimpleBDCrypt.plugin.js
+yarn tests        # all tests; needs a build
+yarn tests core   # only tests/core.test.ts
 ```
+
+The tests run SimpleBDCrypt beside SimpleDiscordCrypt, so a change that stops
+the two from understanding each other fails.
+
+To release a version, set it in both `package.json` and `src/meta.txt`, commit,
+then push a tag with the same number:
+
+```bash
+git tag -s v0.0.2 -m v0.0.2
+git push origin v0.0.2
+```
+
+GitHub tests it and publishes the plugin file.
 
 ## License
 

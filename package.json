@@ -5,11 +5,14 @@
         "check": "tsc",
         "build": "tsc && node build.mjs",
         "lint": "oxlint",
+        "tests": "node tests/run.mjs",
         "test": "tsc && node build.mjs && cp SimpleBDCrypt.plugin.js ~/.config/BetterDiscord/plugins/"
     },
     "devDependencies": {
         "@betterdiscord/types": "1.14.5",
+        "@napi-rs/canvas": "1.2.1",
         "esbuild": "0.28.2",
+        "jsdom": "31.0.1",
         "oxlint": "1.96.0",
         "oxlint-tsgolint": "7.0.2009",
         "typescript": "7.0.2"
