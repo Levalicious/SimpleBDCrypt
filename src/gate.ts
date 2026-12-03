@@ -1,6 +1,7 @@
 import type { Context } from "./context";
 import type { Discord } from "./discord";
-import type { Db } from "./state";
+import { newSession, type Db } from "./state";
+import { encrypts } from "./channels";
 
 /**
  * Stands in front of the plugin from the moment it starts. Until the database
@@ -34,5 +35,7 @@ export class Gate {
     giveUp(): void { this.closed = true; this.settle(null); }
 
     /** Whether a channel is encrypted, going by the locked database. */
-    shut(channelId: string): boolean { return !!this.locked?.channels[channelId]?.e; }
+    shut(channelId: string): boolean {
+        return this.locked !== null && encrypts({ db: this.locked, session: newSession(null) }, this.discord, channelId);
+    }
 }

@@ -193,6 +193,28 @@ checks(async () => {
   await L.say("now"); await wait(10); ok("...and sending is encrypted", /^[⠀-⣿]/.test(lw.sent.at(-1)!.content));
   const G = world().join("gil", "hal", lock, { locked: true }); G.gate.giveUp(); await G.say("secret");
   ok("not unlocked at all, an encrypted channel still sends nothing", G.toasts.length === 1);
+  // ...and the servers known to ban for encryption: 1 never encrypts, so there is nothing to wait for
+  for (const rule of [0, 1, 2] as const) for (const over of ["locked", "not unlocked at all"]) {
+    const T = `${over}, ${["a server not listed", "a server that never encrypts", "a listed server that does"][rule]}: `, free = rule === 1;
+    const state = { ...ls, db: { ...ls.db, channels: { "555": lock.db.channels.dm, "404": lock.db.channels.dm, dm: lock.db.channels.dm } } };
+    if (rule) (BLACKLIST as any)["9"] = rule;
+    const bw = world(), P = bw.join("rae", "sam", state, { locked: true }), { queue, http, actions, cloudUpload, uploader, dispatcher } = P.ctx.discord;
+    if (over !== "locked") P.gate.giveUp();
+    const send = (channelId: string, over: any = {}, type = 0) => queue.enqueue({ type, message: { channelId, content: "hi", nonce: "n", ...over } }, () => {});
+    await send("555"); ok(T + (free ? "a text is sent as it is" : "no text is sent"), free ? bw.sent[0]?.content === "hi" && P.toasts.length === 0 : bw.sent.length === 0 && P.toasts.length === 1, P.toasts);
+    const n = bw.sent.length;
+    await send("dm"); await send("404"); ok(T + "elsewhere, or where the server is not known, nothing is sent", bw.sent.length === n);
+    const file = () => Object.assign(Object.create(cloudUpload.prototype), { channelId: "555", filename: "f.txt", item: { file: new File(["abc"], "f.txt") } });
+    ok(T + (free ? "a file goes up" : "no file goes up"), (await file().upload() === "up") === free);
+    ok(T + (free ? "files are sent" : "no files are sent"), await Object.create(uploader.prototype).uploadFiles([file()]).then(() => true, () => false) === free);
+    ok(T + (free ? "a poll is sent" : "no poll is sent"), (await actions._sendMessage("555", { content: "x" }, { poll: {} }) === "sent") === free);
+    ok(T + (free ? "a forum post is sent" : "no forum post is sent"), await http.post({ url: "/channels/555/threads", body: { message: { content: "x" } } }).then(() => true, () => false) === free);
+    const m = bw.sent.length; dispatcher.dispatch({ type: "MESSAGE_CREATE", message: { ...um, id: "hb", channel_id: "555", content: enc } });
+    await send("555", { messageId: "hb" }, 1); await send("555", { messageId: "x1", content: "<:ENC:1>⁣x" }, 1);
+    const edits = bw.sent.slice(m).map((x: any) => x.content).join();
+    ok(T + "an encrypted message is not edited", edits === "", edits);
+    delete (BLACKLIST as any)["9"];
+  }
   // lists and commands
   ok("the blacklist file is read", JSON.stringify(readBlacklist("430 owner\n703E x\nfoo")) === '{"430":1,"703":2}');
   ok("...and the built-in one is used", BLACKLIST["430057166368407584"] === 1 && blacklisted(st, "703223547039842324") === 1 && blacklisted(st, "1") === 0);
