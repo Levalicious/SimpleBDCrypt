@@ -91,8 +91,8 @@ Servers listed in `src/blacklist.txt` are never encrypted.
 yarn run check    # types
 yarn lint         # oxlint
 yarn build        # types, then SimpleBDCrypt.plugin.js
-yarn tests        # all tests; needs a build
-yarn tests core   # only tests/core.test.ts
+yarn test        # all tests; needs a build
+yarn test core   # only tests/core.test.ts
 ```
 
 The tests run SimpleBDCrypt beside SimpleDiscordCrypt, so a change that stops

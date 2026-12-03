@@ -5,8 +5,7 @@
         "check": "tsc",
         "build": "tsc && node build.mjs",
         "lint": "oxlint",
-        "tests": "node tests/run.mjs",
-        "test": "tsc && node build.mjs && cp SimpleBDCrypt.plugin.js ~/.config/BetterDiscord/plugins/"
+        "test": "node tests/run.mjs"
     },
     "devDependencies": {
         "@betterdiscord/types": "1.14.5",
