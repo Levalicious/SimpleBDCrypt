@@ -13,8 +13,12 @@ export const escape = (text: string): string => {
 export const on = (root: Element, className: string, event: string, f: (this: any, e: any) => void): void => {
     for (const element of root.getElementsByClassName(className)) element.addEventListener(event, f);
 };
-export const first = <T extends Element>(root: Element, className: string): T =>
-    root.getElementsByClassName(className)[0] as T;
+/** The element of that class, which is of that kind. */
+export const first = <T extends Element>(root: Element, className: string, kind: new () => T): T => {
+    const element = root.getElementsByClassName(className)[0];
+    if (!(element instanceof kind)) throw new Error("no " + className);
+    return element;
+};
 
 const formatTime = (timestamp: number): string => {
     const offset = new Date().getTimezoneOffset() * 60000;
@@ -34,7 +38,7 @@ const open = <T>(markup: string, signal: AbortSignal, closed: T, fill: (root: HT
     }).finally(() => root.remove());
 };
 
-const password = (root: Element): string => first<HTMLInputElement>(root, "SDC_PASSWORD").value;
+const password = (root: Element): string => first(root, "SDC_PASSWORD", HTMLInputElement).value;
 
 /** A password, or what else was chosen. */
 export type Unlocking = { readonly password: string } | "new" | "cancel";
@@ -80,7 +84,7 @@ interface Row { readonly descriptor: string; readonly lastseen: number }
 const listWindow = <T extends Row>(markup: string, rows: readonly T[], signal: AbortSignal, fill: (row: T, item: HTMLElement, list: HTMLElement) => void): Promise<void> =>
     open<void>(markup, signal, undefined, (root, close) => {
         on(root, "SDC_CLOSE", "click", () => close());
-        const list = first<HTMLElement>(root, "SDC_LIST");
+        const list = first(root, "SDC_LIST", HTMLElement);
         for (const row of rows) {
             const item = document.createElement("div");
             fill(row, item, list);
@@ -110,11 +114,11 @@ export const keyManagerWindow = (rows: readonly KeyRow[], actions: KeyActions, s
         item.innerHTML = heading(row, EDIT)
             + `<div class="sdc-listbox sdc-listcheckbox"><label><input type="checkbox" class="SDC_SETHIDDEN" style="display:none"${row.hidden ? " checked" : ""}${row.isGroup ? "" : " disabled"}><p></p></label></div>`
             + `<div class="sdc-listbox"><button type="button" class="SDC_DELETE sdc-rbtn" style="margin:0 4px"${row.isProtected ? " disabled" : ""}>Delete</button></div>`;
-        const title = first<HTMLElement>(item, "SDC_DESCRIPTOR");
+        const title = first(item, "SDC_DESCRIPTOR", HTMLElement);
         if (row.trusted) title.style.color = html.BaseColor;
         const edit = () => {
             title.innerHTML = `<input type="text" class="SDC_DESCRIPTORINPUT" style="width:320px">`;
-            const input = first<HTMLInputElement>(title, "SDC_DESCRIPTORINPUT");
+            const input = first(title, "SDC_DESCRIPTORINPUT", HTMLInputElement);
             input.value = raw;
             input.addEventListener("keydown", (e) => {
                 if (e.key !== "Enter" && e.key !== "Escape") return;
@@ -150,7 +154,7 @@ export const visualizerWindow = (hash: string, signal: AbortSignal): Promise<boo
     open<boolean>(html.visualizer, signal, false, (root, close) => {
         on(root, "SDC_CLOSE", "click", () => close(false));
         on(root, "SDC_KEYTRUST", "click", () => close(true));
-        emojiHash(first<HTMLCanvasElement>(root, "SDC_ART"), util.Base64ToBytes(hash).buffer);
+        emojiHash(first(root, "SDC_ART", HTMLCanvasElement), util.Base64ToBytes(hash).buffer);
     });
 
 /** Popups in the corner. */

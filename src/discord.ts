@@ -4,9 +4,9 @@ export interface User { id: string; username: string; discriminator?: string }
 export interface Channel {
     id: string; type: number; name?: string; guild_id?: string | null; parent_id?: string | null;
     recipients?: string[];
-    permissionOverwrites?: Record<string, { id: string; type: number; allow: bigint; deny: bigint }>;
+    permissionOverwrites?: Record<string, { id: string; type: number; allow: bigint | string; deny: bigint | string }>;
 }
-export interface Role { id: string; permissions: bigint; mentionable?: boolean }
+export interface Role { id: string; permissions: bigint | string; mentionable?: boolean }
 export interface Guild { id: string; name: string; ownerId?: string; roles?: Record<string, Role> }
 
 export interface Attachment {
@@ -31,23 +31,27 @@ export interface Message {
 export const SEND = 0, EDIT = 1;
 export interface Packet {
     type: number;
-    message?: { channelId: string; content?: string; nonce?: string; [field: string]: unknown };
+    message?: { channelId: string; content?: string; nonce?: string; messageId?: string; [field: string]: unknown };
 }
 export interface SendResult { ok?: boolean; [field: string]: unknown }
 export interface Queue { enqueue(packet: Packet, callback: (result: SendResult) => void): unknown }
 
+export interface Pin { message: Message }
+export interface Found { messages: Message[][] }
 export interface Event {
     type: string;
     channelId?: string | null; guildId?: string | null;
     id?: string; ids?: string[];
     message?: Message;
-    messages?: Message[] | Message[][];
+    messages?: Message[];
+    pins?: Pin[];
+    data?: Found[];
     [field: string]: unknown;
 }
 export interface Dispatcher { dispatch(event: Event): unknown }
 
 export interface Upload {
-    channelId: string; filename: string; spoiler?: boolean;
+    id?: string; channelId: string; filename: string; spoiler?: boolean;
     item: { file: File; [field: string]: unknown };
     /** set by the plugin: what is uploaded in place of item.file, and its key */
     ENCRYPTED_FILE?: File;
@@ -85,35 +89,61 @@ export interface Discord {
 
 // Discord's own check, which answers for anyone; known by what it takes
 const canRegex = /^(?:function\s*\w*\(\w+\)|\(?\w+\)?\s*=>)\s*\{\s*let\s*\{\s*permission:\s*\w+,\s*user:\s*\w+,\s*context:/;
-const findCan = (): Discord["can"] =>
-    (BdApi.Webpack.getModule as any)((f: unknown) => typeof f === "function"
-        && canRegex.test(Function.prototype.toString.call(f)), { searchExports: true }) ?? undefined;
+const findCan = (): Discord["can"] => {
+    const f = BdApi.Webpack.getModule<NonNullable<Discord["can"]>>((x: unknown) => typeof x === "function"
+        && canRegex.test(Function.prototype.toString.call(x)), { searchExports: true });
+    return typeof f === "function" ? f : undefined;
+};
+
+/** Whether something found in Discord has what the plugin uses of it. */
+const has = <T extends object>(x: unknown, members: readonly (keyof T & string)[]): x is T =>
+    (typeof x === "object" && x !== null || typeof x === "function") && members.every((name) => name in x);
+
+const part = <T extends object>(x: unknown, ...members: (keyof T & string)[]): T | undefined =>
+    has<T>(x, members) ? x : undefined;
+
+type Optional = "can" | "members" | "roles";
+type Parts = { readonly [K in Exclude<keyof Discord, Optional>]: Discord[K] | undefined };
+const complete = (found: Parts): found is Pick<Discord, Exclude<keyof Discord, Optional>> =>
+    Object.values(found).every((x) => x !== undefined);
 
 /** Everything, or an error naming what is missing. */
 export const findDiscord = (): Discord => {
     const { Webpack } = BdApi;
-    const store = (name: string): any => Webpack.getStore(name as any);
-    const found: Record<string, any> = {
-        queue: Webpack.getByKeys<any>("enqueue", "handleSend", "handleEdit"),
-        dispatcher: Webpack.getByKeys<any>("actionLogger", { searchExports: true } as any),
-        users: store("UserStore"),
-        channels: store("ChannelStore"),
-        guilds: store("GuildStore"),
-        selected: store("SelectedChannelStore"),
-        relationships: store("RelationshipStore"),
-        permissions: store("PermissionStore"),
-        privateChannels: Webpack.getByKeys<any>("openPrivateChannel", "ensurePrivateChannel", "closePrivateChannel"),
-        cloudUpload: Webpack.getByPrototypeKeys<any>("upload", "uploadFileToCloud", { searchExports: true } as any),
-        cloudHelper: Webpack.getByKeys<any>("getUploadPayload"),
-        uploader: Webpack.getByPrototypeKeys<any>("uploadFiles", { searchExports: true } as any),
-        http: Webpack.getByKeys<any>("get", "post", "put", "patch", "del", { searchExports: true } as any),
-        messages: store("MessageStore"),
-        actions: Webpack.getByKeys<any>("sendMessage", "editMessage", "_sendMessage"),
+    const found: Parts = {
+        queue: part<Queue>(Webpack.getByKeys("enqueue", "handleSend", "handleEdit"), "enqueue"),
+        dispatcher: part<Dispatcher>(Webpack.getByKeys("actionLogger", { searchExports: true }), "dispatch"),
+        users: part<Discord["users"]>(Webpack.getStore("UserStore"), "getUser", "getCurrentUser"),
+        channels: part<Discord["channels"]>(Webpack.getStore("ChannelStore"), "getChannel", "getDMFromUserId"),
+        guilds: part<Discord["guilds"]>(Webpack.getStore("GuildStore"), "getGuild"),
+        selected: part<Discord["selected"]>(Webpack.getStore("SelectedChannelStore"), "getChannelId"),
+        relationships: part<Discord["relationships"]>(Webpack.getStore("RelationshipStore"), "isFriend"),
+        permissions: part<Discord["permissions"]>(Webpack.getStore("PermissionStore"), "can"),
+        privateChannels: part<Discord["privateChannels"]>(
+            Webpack.getByKeys("openPrivateChannel", "ensurePrivateChannel", "closePrivateChannel"), "ensurePrivateChannel"),
+        cloudUpload: part<Discord["cloudUpload"]>(
+            Webpack.getByPrototypeKeys("upload", "uploadFileToCloud", { searchExports: true }), "prototype"),
+        cloudHelper: part<Discord["cloudHelper"]>(Webpack.getByKeys("getUploadPayload"), "getUploadPayload"),
+        uploader: part<Discord["uploader"]>(Webpack.getByPrototypeKeys("uploadFiles", { searchExports: true }), "prototype"),
+        http: part<Discord["http"]>(Webpack.getByKeys("get", "post", "put", "patch", "del", { searchExports: true }), "post"),
+        messages: part<Discord["messages"]>(Webpack.getStore("MessageStore"), "getMessage"),
+        actions: part<Discord["actions"]>(Webpack.getByKeys("sendMessage", "editMessage", "_sendMessage"), "_sendMessage"),
     };
-    const missing = Object.keys(found).filter((name) => found[name] == null);
-    if (missing.length) throw new Error("not found in Discord: " + missing.join(", "));
-    return { ...found, can: findCan(), members: store("GuildMemberStore"), roles: store("GuildRoleStore") } as unknown as Discord;
+    if (!complete(found))
+        throw new Error("not found in Discord: "
+            + Object.entries(found).filter(([, x]) => x === undefined).map(([name]) => name).join(", "));
+    return {
+        ...found, can: findCan(),
+        members: part<NonNullable<Discord["members"]>>(Webpack.getStore("GuildMemberStore")),
+        roles: part<NonNullable<Discord["roles"]>>(Webpack.getStore("GuildRoleStore")),
+    };
 };
+
+/** How the plugin puts itself in front of Discord's functions. */
+export interface Patching {
+    instead(target: object, name: string, f: (self: any, args: any[], original: (...args: any[]) => any) => unknown): unknown;
+    after(target: object, name: string, f: (self: any, args: any[], result: any) => unknown): unknown;
+}
 
 const ADMINISTRATOR = 0x8n;
 const THREADS: readonly number[] = [10, 11, 12];

@@ -26,17 +26,17 @@ export default class SimpleBDCrypt implements BetterDiscord.PluginInstance {
 
     constructor(private meta: BetterDiscord.Addon) {
         this.api = new BdApi(this.meta.name);
-        this.log = (...x) => (this.api.Logger as any).log(...x);
+        this.log = (...x) => this.api.Logger.log(...x);
     }
 
     start() {
         const running = new AbortController();
         this.running = running;
         const { signal } = running;
-        (this.api.DOM as any).addStyle(style);
+        this.api.DOM.addStyle(style);
         try {
             const discord = findDiscord();
-            const stored = ((this.api.Data as any).load(DB) as Db | undefined) ?? null;
+            const stored = this.api.Data.load<Db | undefined>(DB) ?? null;
             const found = stored ?? legacyDb();
             const gate = new Gate(discord, found, this.log, (text) => this.toast(text));
             signal.addEventListener("abort", () => gate.giveUp());
@@ -55,8 +55,8 @@ export default class SimpleBDCrypt implements BetterDiscord.PluginInstance {
     stop() {
         this.running?.abort(new Error("the plugin was stopped"));
         this.running = null;
-        (this.api.Patcher as any).unpatchAll();
-        (this.api.DOM as any).removeStyle();
+        this.api.Patcher.unpatchAll();
+        this.api.DOM.removeStyle();
         releaseFiles();
         forgetImported();
         forgetAsked();
@@ -83,7 +83,7 @@ export default class SimpleBDCrypt implements BetterDiscord.PluginInstance {
                 }));
     }
 
-    private keepPrevious(db: Db): void { (this.api.Data as any).save(PREVIOUS, db); }
+    private keepPrevious(db: Db): void { this.api.Data.save(PREVIOUS, db); }
 
     /** Asks until the password is right, or something else is chosen. */
     private unlock(db: Db, signal: AbortSignal): Promise<State | "new" | null> {
@@ -114,7 +114,7 @@ export default class SimpleBDCrypt implements BetterDiscord.PluginInstance {
         const store = new Store({
             ...state,
             session: { ...state.session, channelId: discord.selected.getChannelId() ?? null },
-        }, (db) => (this.api.Data as any).save(DB, db), fresh);
+        }, (db) => this.api.Data.save(DB, db), fresh);
         const popups = new Popups();
         const ctx: Context = {
             store, discord, signal, bus: new Bus(), own: new WeakSet(), waiting: new Map(), encrypted: new Set(), followUps: new Map(),

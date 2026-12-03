@@ -46,7 +46,7 @@ const disallow = (userId: string): Apply => inSession((s) => ({ ...s, whitelist:
 
 // --- what is under way ---------------------------------------------------------------
 
-const isOngoing = (ctx: Context, id: string): boolean => !!ctx.store.session.ongoing[id];
+const isOngoing = (ctx: Context, id: string): boolean => id in ctx.store.session.ongoing;
 const begin = (ctx: Context, id: string): void =>
     ctx.store.apply(inSession((s) => ({ ...s, ongoing: put(s.ongoing, id, true) })));
 const end = (ctx: Context, id: string): void =>
@@ -287,8 +287,8 @@ const agree = (ctx: Context, m: Received, tx: Tx<void>, remotePublic: Uint8Array
     sharedSecret(tx.state, remotePublic).then((secret) => Promise.all([
         Promise.resolve(saveKey<void>(secret, CONVERSATION, `DM key with <@${m.user.id}>`)(tx)),
         crypt.aes.importKey(secret),
-    ])).then(([next, key]) => give(
-        changed(next, configure(ctx.discord, m.channelId, { k: next.value })), { hash: next.value, key }));
+    ])).then(([saved, key]) => give(
+        changed(saved, configure(ctx.discord, m.channelId, { k: saved.value })), { hash: saved.value, key }));
 
 const announce = (ctx: Context, hash: string, onKey: (hash: string) => void): void => {
     ctx.bus.fire("keyShared", hash);
@@ -326,10 +326,10 @@ const onDhResponse = (ctx: Context, m: Received, onKey: (hash: string) => void):
             ownPersonal(tx).then((bytes) => crypt.aes.encrypt(tx.value.key, bytes)),
         ]).then(([personal, own]) => Promise.resolve(
             saveKey(personal, PERSONAL, `<@${m.user.id}>'s personal key`)(tx))
-            .then((next) => {
-                const told = after(changed(next, stopWaiting(m.channelId)), () => {
+            .then((saved) => {
+                const told = after(changed(saved, stopWaiting(m.channelId)), () => {
                     announce(ctx, tx.value.hash, onKey);
-                    announce(ctx, next.value, onKey);
+                    announce(ctx, saved.value, onKey);
                 });
                 const said = saying(ctx, told, m.channelId, [
                     field("type", "PERSONAL KEY"),

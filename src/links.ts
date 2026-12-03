@@ -1,7 +1,7 @@
 import type { Embed } from "./discord";
 
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
-const urlRegex = /(?:<https?:\/\/(?:[^\s\/?\.#]+\.)+(?:[^\s\/?\.#]+)\/[^\s<>'"]+>|https?:\/\/((?:[^\s\/?\.#]+\.)+(?:[^\s\/?\.#]+))\/([^\s<>'"]+))/g;
+const urlRegex = /(?:<https?:\/\/(?:[^\s/?.#]+\.)+(?:[^\s/?.#]+)\/[^\s<>'"]+>|https?:\/\/((?:[^\s/?.#]+\.)+(?:[^\s/?.#]+))\/([^\s<>'"]+))/g;
 const starttimeRegex = /(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/;
 const youtubeRegex = /[?&]v=([\w-]+).*?(&(?:t|start)=[\dhms]+)?/;
 const youtuRegex = /^([\w-]+).*?(\?(?:t|start)=[\dhms]+)?/;
@@ -31,8 +31,8 @@ const image: Embedder = (url, path) => !imageRegex.test(path) ? null : {
     embed: { type: "image", url, thumbnail: { url: BLANK, width: 1, height: 300 } },
     load: () => new Promise((resolve, reject) => {
         const img = new Image();
-        img.onload = () => resolve({ type: "image", url, thumbnail: { url, width: img.width, height: img.height } });
-        img.onerror = () => reject(new Error("cannot show " + url));
+        img.addEventListener("load", () => resolve({ type: "image", url, thumbnail: { url, width: img.width, height: img.height } }), { once: true });
+        img.addEventListener("error", () => reject(new Error("cannot show " + url)), { once: true });
         img.src = url;
     }),
 };

@@ -31,7 +31,7 @@ const commands = (ctx: Context) => {
                     type: KEY_TYPE_NAMES[e.t], lastseen: e.l, descriptor: name(e.d), hidden: !!e.h, registered: e.r,
                 }))
                 .reduce((done, [hash]) => done.then(() => store.run((start) => start.then(deleteKey(hash)))),
-                    Promise.resolve() as Promise<void>),
+                    Promise.resolve()),
         SdcClearChannels: (filter: (channel: object) => boolean): void => {
             for (const [id, c] of Object.entries(store.db.channels))
                 if (filter({ lastseen: c.l, descriptor: name(c.d ?? `<#${id}>`), encrypted: !!c.e }))
@@ -80,9 +80,8 @@ const commands = (ctx: Context) => {
 /** There until the plugin stops. */
 export const addCommands = (ctx: Context): void => {
     const own = commands(ctx);
-    const target = window as unknown as Record<string, unknown>;
-    Object.assign(target, own);
+    Object.assign(window, own);
     ctx.signal.addEventListener("abort", () => {
-        for (const [name, f] of Object.entries(own)) if (target[name] === f) delete target[name];
+        for (const [name, f] of Object.entries(own)) if (Reflect.get(window, name) === f) Reflect.deleteProperty(window, name);
     });
 };

@@ -1,6 +1,6 @@
 import type { Context } from "./context";
 import type { Gate } from "./gate";
-import { EDIT, SEND, type Packet, type Upload } from "./discord";
+import { EDIT, SEND, type Packet, type Patching, type Upload } from "./discord";
 import { configure, encrypts, newConfig } from "./channels";
 import { key as keyOf } from "./keys";
 import { encode } from "./message";
@@ -77,7 +77,7 @@ const putBack = (gate: Gate, channelId: string, text: string, options: any, uplo
         const message = to && messages.getMessage(to.channel_id, to.message_id);
         const channel = to && channels.getChannel(to.channel_id);
         if (message && channel) dispatcher.dispatch({
-            type: "CREATE_PENDING_REPLY", message: message as any, channel, showMentionToggle: true,
+            type: "CREATE_PENDING_REPLY", message: message, channel, showMentionToggle: true,
             shouldMention: options.allowedMentions?.replied_user !== false,
         });
     }, 0);
@@ -94,14 +94,14 @@ const uncovered = (p: Extract<Plan, { kind: "encrypt" }>, options: any): string 
         : null;
 };
 
-export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
+export const hookSend = (gate: Gate, api: { readonly Patcher: Patching }): void => {
     const { queue, actions, cloudUpload, cloudHelper, uploader, http } = gate.discord;
-    const patch = api.Patcher as any;
+    const patch = api.Patcher;
     /** whether a channel is encrypted, unlocked or not */
     const closed = (channelId: string): boolean => gate.ctx
         ? encrypts(gate.ctx.store.state, gate.discord, channelId) : gate.shut(channelId);
 
-    patch.instead(queue, "enqueue", (self: unknown, args: any[], original: Function) => {
+    patch.instead(queue, "enqueue", (self, args, original) => {
         const packet: Packet = args[0];
         const send = (p: Packet) => original.apply(self, [p, ...args.slice(1)]);
         const channelId = packet?.message?.channelId;
@@ -109,7 +109,7 @@ export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
         const { ctx } = gate;
         const content = packet.message!.content;
         const fail = (err: unknown) => { refuse(gate, err); drawnAsFailed(gate, packet); };
-        const edited = packet.type === EDIT ? String(packet.message!.messageId ?? "") : undefined;
+        const edited = packet.type === EDIT ? packet.message!.messageId ?? "" : undefined;
         if (ctx === null)
             return gate.shut(channelId) || edited !== undefined && (gate.held.has(edited) || markRegex.test(content ?? ""))
                 ? fail(LOCKED) : send(packet);
@@ -121,7 +121,7 @@ export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
     });
 
     // what does not go through the queue, or carries more than its text
-    patch.instead(actions, "_sendMessage", (self: unknown, args: any[], original: Function) => {
+    patch.instead(actions, "_sendMessage", (self, args, original) => {
         const [channelId, message, options] = args;
         const text: string = typeof message?.content === "string" ? message.content : "";
         const { ctx } = gate;
@@ -137,7 +137,7 @@ export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
     });
 
     // a forum post's first message is sent with the post, past all of that
-    patch.instead(http, "post", (self: unknown, args: any[], original: Function) => {
+    patch.instead(http, "post", (self, args, original) => {
         const { url, body } = args[0] ?? {};
         const forum = typeof url === "string" ? threadsRegex.exec(url)?.[1] : undefined;
         if (forum === undefined || body?.message === undefined || !closed(forum)) return original.apply(self, args);
@@ -148,7 +148,7 @@ export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
 
     // Files. One is encrypted when Discord starts uploading it, and goes up in
     // that form under a name that is encrypted too.
-    patch.instead(cloudUpload.prototype, "upload", (self: Upload, args: any[], original: Function) => {
+    patch.instead(cloudUpload.prototype, "upload", (self: Upload, args, original) => {
         const upload = () => original.apply(self, args);
         if (!closed(self.channelId)) return upload();
         const { ctx } = gate;
@@ -156,31 +156,31 @@ export const hookSend = (gate: Gate, api: BetterDiscord.BdApi): void => {
             self.ENCRYPTED_FILE = file;
             self.ENCRYPTED_HASH = hash;
             // neither converted, nor described, nor fingerprinted
-            self.allowOptimization = false;
-            self.mimeType = "application/octet-stream";
-            self._originalMd5 = null;
-            self.currentSize = self.preCompressionSize = file.size;
+            Object.assign(self, {
+                allowOptimization: false, mimeType: "application/octet-stream", _originalMd5: null,
+                currentSize: file.size, preCompressionSize: file.size,
+            });
             return upload();
         }).catch((err: unknown) => {
             refuse(gate, err);
-            gate.discord.dispatcher.dispatch({ type: "UPLOAD_ATTACHMENT_REMOVE_FILE", channelId: self.channelId, id: (self as any).id, draftType: DRAFT });
+            gate.discord.dispatcher.dispatch({ type: "UPLOAD_ATTACHMENT_REMOVE_FILE", channelId: self.channelId, id: self.id, draftType: DRAFT });
         });
     });
     if (typeof cloudUpload.prototype.buildOriginalMd5Headers === "function")
-        patch.instead(cloudUpload.prototype, "buildOriginalMd5Headers", (self: Upload, args: any[], original: Function) =>
+        patch.instead(cloudUpload.prototype, "buildOriginalMd5Headers", (self: Upload, args, original) =>
             original.apply(self.ENCRYPTED_FILE ? Object.assign(Object.create(self), { _originalMd5: null }) : self, args));
-    patch.after(cloudHelper, "getUploadPayload", (_: unknown, [upload]: [Upload], result: any) => {
+    patch.after(cloudHelper, "getUploadPayload", (_, [upload], result) => {
         const file = upload?.ENCRYPTED_FILE;
         return file ? { id: result.id, is_clip: false, filename: file.name, file_size: file.size } : result;
     });
-    patch.instead(cloudUpload.prototype, "uploadFileToCloud", (self: Upload, args: any[], original: Function) => {
+    patch.instead(cloudUpload.prototype, "uploadFileToCloud", (self: Upload, args, original) => {
         const file = self.ENCRYPTED_FILE;
         if (!file) return original.apply(self, args);
         const { item } = self;
         self.item = { ...item, file };
         try { return original.apply(self, args); } finally { self.item = item; }
     });
-    patch.instead(uploader.prototype, "uploadFiles", (self: unknown, args: any[], original: Function) => {
+    patch.instead(uploader.prototype, "uploadFiles", (self, args, original) => {
         const uploads: Upload[] = args[0] ?? [];
         if (uploads.some((u) => !u.ENCRYPTED_FILE && closed(u.channelId))) {
             const err = new Error("a file was added before encryption was turned on; add it again");

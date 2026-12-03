@@ -25,7 +25,7 @@ export const util = {
     },
     Base64urlToBytes: function (str: string): Bytes {
       return util.Base64ToBytes(
-        str.replace(/\-/g, '+').replace(/_/g, '/')
+        str.replace(/-/g, '+').replace(/_/g, '/')
       );
     },
 

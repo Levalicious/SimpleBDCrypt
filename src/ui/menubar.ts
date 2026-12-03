@@ -79,8 +79,8 @@ export class MenuBar {
     }
 
     private wireMenu(): void {
-        const menu = first<HTMLElement>(this.menu, "SDC_MENU");
-        const focus = first<HTMLElement>(this.menu, "SDC_FOCUS");
+        const menu = first(this.menu, "SDC_MENU", HTMLElement);
+        const focus = first(this.menu, "SDC_FOCUS", HTMLElement);
         const actions: Record<string, (e: MouseEvent) => void> = {
             SDC_EXPORTDB: (e) => this.model.exportDb(e.ctrlKey),
             SDC_NEWDB: () => this.model.newDb(),
@@ -107,8 +107,8 @@ export class MenuBar {
     }
 
     private wireKeys(): void {
-        const dropdown = first<HTMLInputElement>(this.keySelect, "SDC_DROPDOWN");
-        const options = first<HTMLElement>(this.keySelect, "SDC_OPTIONS");
+        const dropdown = first(this.keySelect, "SDC_DROPDOWN", HTMLInputElement);
+        const options = first(this.keySelect, "SDC_OPTIONS", HTMLElement);
         dropdown.addEventListener("click", () => {
             if (dropdown.checked)
                 options.replaceChildren(...this.model.options().map((key) => {
@@ -136,7 +136,7 @@ export class MenuBar {
         }
         const encrypting = this.model.encrypting();
         const { descriptor, trusted } = this.model.current();
-        const selected = first<HTMLElement>(this.keySelect, "SDC_SELECTED");
+        const selected = first(this.keySelect, "SDC_SELECTED", HTMLElement);
         selected.textContent = descriptor;
         selected.style.color = trusted ? html.BaseColor : "";
         if (!this.keySelect.isConnected) title.insertAdjacentElement("afterend", this.keySelect);
@@ -146,8 +146,8 @@ export class MenuBar {
         if (encrypting) document.head.appendChild(this.onStyle);
         else this.onStyle.remove();
         const dm = this.model.isDm();
-        first<HTMLElement>(this.menu, "SDC_DMMENU").style.display = dm ? "" : "none";
-        first<HTMLElement>(this.menu, "SDC_GROUPMENU").style.display = dm ? "none" : "";
+        first(this.menu, "SDC_DMMENU", HTMLElement).style.display = dm ? "" : "none";
+        first(this.menu, "SDC_GROUPMENU", HTMLElement).style.display = dm ? "none" : "";
     }
 
     close(): void {

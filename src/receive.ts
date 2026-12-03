@@ -1,7 +1,7 @@
 import { scope, sleep, type Context } from "./context";
 import type { Gate } from "./gate";
 import { configure } from "./channels";
-import { can, formatDescriptor, guildRoles, type Embed, type Event, type Message } from "./discord";
+import { can, formatDescriptor, guildRoles, type Embed, type Event, type Message, type Patching } from "./discord";
 import { handleSystem, obtainKey } from "./exchange";
 import { loadAll, loadEmbed, openAttachment, type Load } from "./files";
 import { key as keyOf, seen } from "./keys";
@@ -109,13 +109,15 @@ const offerKey = (ctx: Context, message: Message, hash: string, key: string, cha
             ctx.store.apply(inSession((s) => ({ ...s, watchers: put(s.watchers, channelId, { ...s.watchers[channelId], different: 0 }) })), true);
             asked.delete(channelId);
             cancel();
+            return undefined;
         }, () => undefined);
         return ctx.ask(`Would you like to set key to "${formatDescriptor(ctx.discord, key)}" in "${formatDescriptor(ctx.discord, channel)}"`,
             true, signal);
     }).then((yes) => {
-        if (!yes) return;
+        if (!yes) return undefined;
         asked.delete(message.channel_id);
         ctx.store.apply(configure(ctx.discord, message.channel_id, { k: hash }));
+        return undefined;
     });
 
 /** The key has not come: the message says so, and is decrypted when it does. */
@@ -200,7 +202,7 @@ const decryptWaiting = (ctx: Context, hash: string): void => {
     ctx.waiting.delete(hash);
     for (const message of messages)
         ctx.store.run((start) => start.then(decryptAll(ctx, message)))
-            .then((message) => { update(ctx, message); shown(ctx, [message]); })
+            .then((ready) => { update(ctx, ready); shown(ctx, [ready]); return undefined; })
             .catch((err) => ctx.log("waiting message", err));
 };
 
@@ -222,7 +224,7 @@ const systemMessage = (ctx: Context, message: Message): Message => {
     if (handled === null) return message;
     const first = { ...message, content: handled.content, embeds: [] };
     whenShown(ctx, message.id, () => {
-        handled.done.then((content) => { if (content !== null) update(ctx, { ...first, content }); })
+        handled.done.then((content) => content === null ? undefined : update(ctx, { ...first, content }))
             .catch((err) => { if (!ctx.signal.aborted) ctx.log("system message", err); });
     });
     handled.done.catch(() => undefined);
@@ -264,35 +266,33 @@ export const pattern = (text: string): RegExp => {
 type Handler = (ctx: Context, event: Event) => Promise<Event | null> | Event | null | undefined;
 
 const list: Handler = (ctx, event) => {
-    const messages = event.messages as Message[] | undefined;
+    const messages = event.messages;
     if (!messages?.some((m) => concerns(m)) && !ctx.store.db.pingOn) return undefined;
     return showAll(ctx, messages ?? [])
-        .then((shown) => ({ ...event, messages: shown.filter((m): m is Message => m !== null) }));
+        .then((ready) => ({ ...event, messages: ready.filter((m): m is Message => m !== null) }));
 };
 
-interface Pin { message: Message }
 const pins: Handler = (ctx, event) => {
-    const all = event.pins as Pin[] | undefined;
+    const all = event.pins;
     if (!all?.some((pin) => concerns(pin.message))) return undefined;
-    return showAll(ctx, all.map((pin) => pin.message)).then((shown) => ({
-        ...event, pins: all.flatMap((pin, i) => shown[i] ? [{ ...pin, message: shown[i] }] : []),
+    return showAll(ctx, all.map((pin) => pin.message)).then((ready) => ({
+        ...event, pins: all.flatMap((pin, i) => ready[i] ? [{ ...pin, message: ready[i] }] : []),
     }));
 };
 
-interface Found { messages: Message[][] }
 const search: Handler = (ctx, event) => {
-    const data = event.data as Found[] | undefined;
+    const { data } = event;
     if (!data?.some((found) => found.messages.some((group) => group.some(concerns)))) return undefined;
     // Discord takes the first of each group, so none may go missing
-    const keep = (group: Message[]) => showAll(ctx, group).then((shown) => shown.map((m, i) => m ?? group[i]));
+    const keep = (group: Message[]) => showAll(ctx, group).then((ready) => ready.map((m, i) => m ?? group[i]));
     return Promise.all(data.map((found) => Promise.all(found.messages.map(keep))
-        .then((messages) => ({ ...found, messages })))).then((shown) => ({ ...event, data: shown }));
+        .then((messages) => ({ ...found, messages })))).then((ready) => ({ ...event, data: ready }));
 };
 
 const single: Handler = (ctx, event) => {
     const { message } = event;
     if (!message || (!concerns(message) && !ctx.store.db.pingOn)) return undefined;
-    return showAll(ctx, [message]).then(([shown]) => shown && { ...event, message: shown });
+    return showAll(ctx, [message]).then(([ready]) => ready && { ...event, message: ready });
 };
 
 export const handlers: Readonly<Record<string, Handler>> = {
@@ -324,13 +324,13 @@ export const handlers: Readonly<Record<string, Handler>> = {
 /** The messages an event brings, however it brings them. */
 const carried = (event: Event): Message[] => [
     ...(event.message ? [event.message] : []),
-    ...(Array.isArray(event.messages) ? event.messages.flat() as Message[] : []),
-    ...((event.pins as Pin[] | undefined) ?? []).map((pin) => pin.message),
-    ...((event.data as Found[] | undefined) ?? []).flatMap((found) => found.messages?.flat() ?? []),
+    ...event.messages ?? [],
+    ...(event.pins ?? []).map((pin) => pin.message),
+    ...(event.data ?? []).flatMap((found) => found.messages.flat()),
 ];
 
-export const hookReceive = (gate: Gate, api: BetterDiscord.BdApi): void => {
-    (api.Patcher as any).instead(gate.discord.dispatcher, "dispatch", (self: unknown, args: any[], original: Function) => {
+export const hookReceive = (gate: Gate, api: { readonly Patcher: Patching }): void => {
+    api.Patcher.instead(gate.discord.dispatcher, "dispatch", (self, args, original) => {
         const event: Event = args[0];
         const pass = (e: Event | null) => e === null ? undefined : original.apply(self, [e, ...args.slice(1)]);
         const handler = Object.hasOwn(handlers, event?.type) ? handlers[event.type] : undefined;

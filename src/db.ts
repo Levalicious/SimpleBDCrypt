@@ -33,8 +33,10 @@ export const create = (password: string): Promise<State> =>
         .then(([own, dbKey]) => pure<void>({
             db: {
                 isEncrypted: own !== null, keys: {}, channels: {}, autoKeyExchange: "DM+friends",
+                // made by the next two steps
+                personalKeyHash: "", dhPrivateKey: "", dhPublicKey: "",
                 ...own,
-            } as unknown as Db,
+            },
             session: newSession(dbKey),
         }, undefined))
         .then(newPersonalKey())
@@ -62,12 +64,21 @@ export const read = (file: ArrayBuffer, secondary: boolean): Promise<Db> =>
     pack.TryDecompress(file)
         .then((bytes) => JSON.parse(util.Utf8BytesToString(bytes)))
         .then((db) => isDb(db) ? db : Promise.reject(new Error("not a SimpleDiscordCrypt database")))
-        .then(({ isSecondary: _, ...db }) => secondary ? { ...db, isSecondary: true } : db);
+        .then((db) => {
+            const { isSecondary: _, ...rest } = db;
+            return secondary ? { ...rest, isSecondary: true } : rest;
+        });
 
 /** A backup file of a database. */
 export const write = (db: Db, plain: boolean): Promise<ByteSource> => {
     const bytes: Bytes = util.StringToUtf8Bytes(JSON.stringify(db));
     return plain ? Promise.resolve(bytes) : pack.TryCompress(bytes.buffer);
+};
+
+/** A database without what its lock was made of. */
+const unlocked = (db: Db) => {
+    const { dbPasswordSalt: _s, dbKeySalt: _k, dbPasswordHash: _h, ...rest } = db;
+    return rest;
 };
 
 /**
@@ -77,30 +88,28 @@ export const write = (db: Db, plain: boolean): Promise<ByteSource> => {
 export const changePassword = (password: string): Step<void, void> => (tx) =>
     newLock(password).then(([own, dbKey]) => {
         const old = tx.state;
-        const { dbPasswordSalt: _s, dbKeySalt: _k, dbPasswordHash: _h, ...rest } = old.db;
-        const next: State = {
-            db: { ...rest, ...own, isEncrypted: own !== null },
+        const relocked: State = {
+            db: { ...unlocked(old.db), ...own, isEncrypted: own !== null },
             session: { ...old.session, dbKey },
         };
         const relock = (stored: string): Promise<string> =>
-            unlock(old, stored).then((bytes) => lock(next, bytes));
+            unlock(old, stored).then((bytes) => lock(relocked, bytes));
         return Promise.all([
             Promise.all(Object.entries(old.db.keys).map(([hash, entry]) =>
                 relock(entry.k).then((k): [string, string] => [hash, k]))),
             relock(old.db.dhPrivateKey),
-        ]).then(([relocked, dhPrivateKey]) => {
-            const stored = Object.fromEntries(relocked);
+        ]).then(([pairs, dhPrivateKey]) => {
+            const stored = Object.fromEntries(pairs);
             return give(changed(tx, (s) => {
                 const changedKey = s.session.dbKey !== old.session.dbKey
                     || s.db.dhPrivateKey !== old.db.dhPrivateKey
-                    || Object.keys(s.db.keys).length !== relocked.length
+                    || Object.keys(s.db.keys).length !== pairs.length
                     || Object.entries(s.db.keys).some(([hash, e]) => e.k !== old.db.keys[hash]?.k);
                 if (changedKey) throw new Conflict("the keys changed");
-                const { dbPasswordSalt: _s, dbKeySalt: _k, dbPasswordHash: _h, ...now } = s.db;
                 const keys: Record<string, KeyEntry> = {};
                 for (const [hash, e] of Object.entries(s.db.keys)) keys[hash] = { ...e, k: stored[hash] };
                 return {
-                    db: { ...now, ...own, isEncrypted: own !== null, keys, dhPrivateKey },
+                    db: { ...unlocked(s.db), ...own, isEncrypted: own !== null, keys, dhPrivateKey },
                     session: { ...s.session, dbKey },
                 };
             }), undefined);

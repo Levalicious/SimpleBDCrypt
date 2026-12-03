@@ -24,7 +24,7 @@ export const menuModel = (ctx: Context, newDatabase: () => Promise<State | null>
             ctx.toast(`${what} failed: ${err instanceof Error ? err.message : err}`);
         });
     };
-    const bySeen = (): [string, KeyEntry][] => Object.entries(store.db.keys).sort(([, a], [, b]) => b.l - a.l);
+    const bySeen = (): [string, KeyEntry][] => Object.entries(store.db.keys).toSorted(([, a], [, b]) => b.l - a.l);
 
     /** Leaving the key agreed on in a DM is asked about. */
     const setKey = (hash: string): Promise<void> => {
@@ -37,8 +37,8 @@ export const menuModel = (ctx: Context, newDatabase: () => Promise<State | null>
                 true, ctx.signal).then((stay) => !stay && !ctx.signal.aborted)
             : Promise.resolve(true);
         return allowed.then((yes) => {
-            if (!yes) return;
-            store.apply(configure(discord, channelId, { k: hash }));
+            if (yes) store.apply(configure(discord, channelId, { k: hash }));
+            return undefined;
         });
     };
 
@@ -87,7 +87,7 @@ export const menuModel = (ctx: Context, newDatabase: () => Promise<State | null>
         keyManager: () => {
             const { db } = store;
             const rows: KeyRow[] = bySeen()
-                .sort(([a], [b]) => Number(b === db.personalKeyHash) - Number(a === db.personalKeyHash))
+                .toSorted(([a], [b]) => Number(b === db.personalKeyHash) - Number(a === db.personalKeyHash))
                 .map(([hash, e]) => ({
                     ...row([hash, e]), rawDescriptor: e.d, hidden: !!e.h, isGroup: e.t === GROUP,
                     trusted: trusts(db, hash), isProtected: hash === db.personalKeyHash,
@@ -102,14 +102,13 @@ export const menuModel = (ctx: Context, newDatabase: () => Promise<State | null>
             }, ctx.signal));
         },
         channelManager: () => start("The channel manager", channelManagerWindow(
-            Object.entries(store.db.channels).sort(([, a], [, b]) => b.l - a.l)
+            Object.entries(store.db.channels).toSorted(([, a], [, b]) => b.l - a.l)
                 .map(([id, c]) => ({ id, descriptor: name(c.d ?? `<#${id}>`), lastseen: c.l })),
             (id) => store.apply(deleteConfig(id)), ctx.signal)),
         visualize: () => {
             const hash = currentKeyHash(store.state);
-            start("The key visualizer", visualizerWindow(hash, ctx.signal).then((toggle) => {
-                if (toggle) return store.run((tx) => tx.then((t) => changed(t, toggleTrusted(hash))));
-            }));
+            start("The key visualizer", visualizerWindow(hash, ctx.signal).then((toggle) => toggle
+                ? store.run((tx) => tx.then((t) => changed(t, toggleTrusted(hash)))) : undefined));
         },
         share: () => {
             const { db, session: { channelId } } = store;

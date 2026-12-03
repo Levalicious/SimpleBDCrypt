@@ -156,7 +156,7 @@ export const after = <T>(tx: Tx<T>, run: () => unknown, undo?: Apply): Tx<T> =>
  * the order the steps are listed, whichever finishes first.
  */
 export const fork = <A, B>(steps: readonly Step<A, B>[]): Step<A, B[]> => (tx) =>
-    Promise.all(steps.map((step) => step({ ...tx, changes: [], effects: [] })))
+    Promise.all(steps.map((step) => Promise.resolve(step({ ...tx, changes: [], effects: [] }))))
         .then((done) => {
             const changes = done.flatMap((d) => d.changes);
             return {
@@ -180,7 +180,7 @@ export const put = <T>(table: Table<T> | undefined, key: string, value: T): Tabl
     ({ ...table, [key]: value });
 export const drop = <T>(table: Table<T> | undefined, key: string): Table<T> => {
     const { [key]: _, ...rest } = table ?? {};
-    return rest as Table<T>;
+    return rest;
 };
 
 /** Fails the commit unless the database is locked with the same key as `seen`. */
@@ -201,11 +201,12 @@ const SAVE_SOON = 10, SAVE_LAZY = 10000;
 export class Store {
     private timer: ReturnType<typeof setTimeout> | null = null;
     private due = Infinity;
-    private saved: Db;
+    /** what was written last; nothing yet of a new one */
+    private saved: Db | null;
     private watchers = new Set<(now: State, before: State) => void>();
 
     constructor(private current: State, private save: (db: Db) => void, fresh: boolean) {
-        this.saved = fresh ? ({} as Db) : current.db;
+        this.saved = fresh ? null : current.db;
         if (fresh) this.schedule(SAVE_SOON);
     }
 
@@ -245,7 +246,7 @@ export class Store {
         this.current = now;
         if (now.db !== before.db)
             this.schedule(changes.every((c) => c.lazy) ? SAVE_LAZY : SAVE_SOON);
-        for (const f of [...this.watchers]) f(now, before);
+        for (const f of Array.from(this.watchers)) f(now, before);
     }
 
     /** In order; one that fails takes itself back and stops the rest. */
@@ -254,7 +255,7 @@ export class Store {
             (done, e) => done.then(() => Promise.resolve(e.run()).then(
                 () => undefined,
                 (err) => { if (e.undo) this.apply(e.undo); throw err; })),
-            Promise.resolve() as Promise<void>);
+            Promise.resolve());
     }
 
     private schedule(delay: number): void {

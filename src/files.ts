@@ -30,7 +30,7 @@ export const encryptName = (key: CryptoKey, name: string): Promise<string> => {
     const short: Bytes = cut.byteLength > NAME_LIMIT ? util.StringToUtf8Bytes("file" + extension) : cut;
     // Discord trims this character from the ends of a name; another IV gives another name
     const attempt = (): Promise<string> => crypt.aes.encrypt(key, short)
-        .then(util.BytesToBase64url)
+        .then((bytes) => util.BytesToBase64url(bytes))
         .then((encrypted) => /^_|_$/.test(encrypted) ? attempt() : encrypted);
     return attempt();
 };
@@ -82,7 +82,7 @@ export const releaseFiles = (): void => {
 };
 
 const download = (url: string): Promise<ArrayBuffer> =>
-    (BdApi.Net.fetch(url) as Promise<any>).then((response) => response.ok
+    BdApi.Net.fetch(url).then((response) => response.ok
         ? response.arrayBuffer() : Promise.reject(new Error("download failed: " + response.status)));
 
 /** The same files by the names the old console commands had. */
@@ -108,16 +108,17 @@ export const saveAs = (name: string, blob: Blob): void => {
 interface Link { readonly save: () => void; readonly left: boolean }
 const links = new Map<string, Link>();
 
+const follow = (event: MouseEvent): void => {
+    const a = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+    const link = a && links.get(a.href);
+    if (!link || event.button > 1 || (event.button === 0 && !link.left)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    link.save();
+};
+
 /** Catches clicks on those links, until `signal`. */
 export const catchLinks = (signal: AbortSignal): void => {
-    const follow = (event: MouseEvent) => {
-        const a = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-        const link = a && links.get(a.href);
-        if (!link || event.button > 1 || (event.button === 0 && !link.left)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        link.save();
-    };
     document.addEventListener("click", follow, { capture: true, signal });
     document.addEventListener("auxclick", follow, { capture: true, signal });
 };
@@ -204,15 +205,17 @@ export const loadEmbed = (old: Embed, load: (ctx: Context, signal: AbortSignal) 
 /** What becomes of one attachment: something to list, or to show, and what it turns into. */
 export interface Opened { readonly attachment?: Attachment; readonly embed?: Embed; readonly load?: Load }
 
-export const openAttachment = (ctx: Context, key: CryptoKey, hash: string, message: Message, attachment: Attachment): Promise<Opened> =>
-    Promise.resolve().then(() => util.Base64urlToBytes(attachment.title ?? attachment.filename))
+export const openAttachment = (ctx: Context, key: CryptoKey, hash: string, message: Message, attachment: Attachment): Promise<Opened> => {
+    const get = (c: Context) => fetchFile(c, message.channel_id, hash, attachment.url);
+    const wanted = (c: Context, signal: AbortSignal) =>
+        whenWanted(c, message.channel_id, signal).then(() => get(c));
+    return Promise.resolve().then(() => util.Base64urlToBytes(attachment.title ?? attachment.filename))
         .then((bytes) => crypt.aes.decryptString(key, bytes))
         .catch(() => Promise.resolve().then(() => util.Base64urlToBytes(attachment.filename))
             .then((bytes) => crypt.aes.decryptString(key, bytes)))
         .catch(() => "file")
         .then((name): Opened => {
             const kind = mediaTypes[extensionOf(name)];
-            const get = (c: Context) => fetchFile(c, message.channel_id, hash, attachment.url);
             if (!kind) {
                 links.set(new URL(attachment.url).href, { left: true, save: () => {
                     get(ctx).then((bytes) => saveAs(name, new File([bytes], name)))
@@ -221,14 +224,13 @@ export const openAttachment = (ctx: Context, key: CryptoKey, hash: string, messa
                 const { proxy_url: _p, title: _t, ...rest } = attachment;
                 return { attachment: { ...rest, filename: name } };
             }
-            const wanted = (c: Context, signal: AbortSignal) =>
-                whenWanted(c, message.channel_id, signal).then(() => get(c));
             if (name.startsWith("SPOILER_"))
                 return { load: (c, signal) => wanted(c, signal).then((bytes) => hide(kind, bytes, name, attachment))
                     .then((hidden) => (s) => ({ ...s, attachments: [...s.attachments, hidden] })) };
             const embed = placeholder(kind);
             return { embed, load: loadEmbed(embed, (c, signal) => wanted(c, signal).then((bytes) => show(kind, bytes, name))) };
         });
+};
 
 /** At once in a channel used lately; otherwise when it is opened. */
 const whenWanted = (ctx: Context, channelId: string, signal: AbortSignal): Promise<void> =>
@@ -244,6 +246,6 @@ export const loadAll = (ctx: Context, first: Shown, loads: readonly Load[], upda
     let current = first;
     return scope(ctx.signal, (signal) => Promise.all(loads.map((load) =>
         load(ctx, signal).then(
-            (change) => { current = change(current); update(current); },
+            (change) => { current = change(current); update(current); return undefined; },
             (err) => { if (!signal.aborted) ctx.log("file", err); }))).then(() => undefined));
 };

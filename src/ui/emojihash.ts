@@ -103,8 +103,8 @@ export const emojiHash = (canvas: HTMLCanvasElement, hashBuffer: ArrayBuffer): v
       function drawPerson(x: number, y: number, size: number) {
         ctx.save();
         ctx.translate(x, y);
-        let scale = size / 100;
-        ctx.scale(scale, scale);
+        let unit = size / 100;
+        ctx.scale(unit, unit);
 
         drawRectangle('#000', 0, -10, 4, 50); //body
         drawRectangle('#000', -9, 26, 4, 30, 35); //legs
@@ -158,11 +158,11 @@ export const emojiHash = (canvas: HTMLCanvasElement, hashBuffer: ArrayBuffer): v
 
         drawEmoji(tableObjects[popBits(12) % 91], x, y, size, rotation);
       }
-      function drawTable(x: number, y: number, size: number, rotation?: number) {
+      function drawTable(x: number, y: number, size: number) {
         ctx.save();
         ctx.translate(x, y);
-        let scale = size / 100;
-        ctx.scale(scale, scale);
+        let unit = size / 100;
+        ctx.scale(unit, unit);
 
         drawRectangle('#999', 0, 33, 4, 34);
         drawRectangle('#f00', 0, 14, 70, 4);
@@ -183,7 +183,7 @@ export const emojiHash = (canvas: HTMLCanvasElement, hashBuffer: ArrayBuffer): v
             drawPerson(x, y, size);
             break;
           case 1:
-            drawTable(x, y, size, rotation);
+            drawTable(x, y, size);
             break;
           case 2:
             drawEmoji(groundObjects[popBits(8) % 85], x, y, size / 2, rotation);
