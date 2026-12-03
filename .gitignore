@@ -1,0 +1,5 @@
+node_modules/
+
+SimpleBDCrypt.plugin.js
+
+src/tests.ts

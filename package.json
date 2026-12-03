@@ -1,0 +1,14 @@
+{
+	"name": "SimpleBDCrypt",
+	"version": "0.0.1",
+	"scripts": {
+        "check": "tsc",
+        "build": "tsc && node build.mjs",
+        "test": "tsc && node build.mjs && cp SimpleBDCrypt.plugin.js ~/.config/BetterDiscord/plugins/"
+    },
+    "devDependencies": {
+        "typescript": "7.0.2",
+        "@betterdiscord/types": "1.14.5",
+        "esbuild": "0.28.2"
+    }
+}

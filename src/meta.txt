@@ -1,0 +1,8 @@
+/**
+ * @name SimpleBDCrypt
+ * @author Levalicious
+ * @authorId 229333343160762368
+ * @description E2E encryption for your discord messages, based on An0's SimpleDiscordCrypt
+ * @version 0.0.1
+ * @source https://github.com/levalicious/SimpleBDCrypt
+ */
