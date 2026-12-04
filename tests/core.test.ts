@@ -7,7 +7,8 @@ import { create, open, openPlain, read, write, changePassword } from "../src/db"
 import { saveKey, key, keyBytes, deleteKey, rotateKey, toggleTrusted, newPersonalKey } from "../src/keys";
 import { configure } from "../src/channels";
 import { handlers, hookReceive } from "../src/receive";
-import { hookSend, plan } from "../src/send";
+import { hookSend } from "../src/send";
+import { plan } from "../src/send/plan";
 import { startExchange, shareKey } from "../src/exchange";
 import { encode, msg } from "../src/message";
 import { encryptName } from "../src/files";
@@ -155,6 +156,8 @@ checks(async () => {
   const raw: any = { channelId: "dm", filename: "p.txt", item: { file: new File(["p"], "p.txt") } };
   ok("a file that is not encrypted is refused", await A.ctx.discord.uploader.prototype.uploadFiles([raw]).then(() => false, () => true));
   ok("scheduled messages are refused", await A.ctx.discord.actions._sendMessage("dm", { content: "x" }, { scheduledTimestamp: 1 }) === undefined);
+  const bytes256 = Uint8Array.from({ length: 256 }, (_, i) => i);
+  ok("every byte survives as text", Buffer.from(util.PayloadDecode(util.PayloadEncode(bytes256))).equals(Buffer.from(bytes256)) && util.PayloadDecode("").length === 0);
   ok("old vectors", await msg.readMessage(new Uint8Array(32).fill(1), "⡜⣨⡮⣻⡵⣺⡎⠬⡁⠏⡆⣡⡭⣩⣶⢬⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠠⡮⣘⡿⢾⢈⢼⠜⣙⣍⢛⣖⢠⣆⣛⡫⢹⢟⣭⣊⣟⢂⠶⠨⣧⠼⢛⣨⠫⣚⠫⠊ `𝘚𝘪𝘮𝘱𝘭𝘦𝘋𝘪𝘴𝘤𝘰𝘳𝘥𝘊𝘳𝘺𝘱𝘵`") === "hello from an old message");
   const pic: any = Object.create(A.ctx.discord.cloudUpload.prototype); Object.assign(pic, { channelId: "dm", filename: "me.png", description: "alt text", clip: { name: "clip" }, mimeType: "image/png", _originalMd5: "abc", allowOptimization: true, currentSize: 3, spoiler: true, item: { file: new File(["abc"], "me.png") } });
   await pic.upload(); pic._originalMd5 = "late"; const pay = A.ctx.discord.cloudHelper.getUploadPayload(pic);

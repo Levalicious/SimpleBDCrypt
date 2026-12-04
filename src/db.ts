@@ -3,7 +3,7 @@ import { pack } from "./pack";
 import { util, type Bytes, type ByteSource } from "./util";
 import { lock, newDhKeys, newPersonalKey, unlock, forgetImported } from "./keys";
 import {
-    Conflict, changed, give, newSession, pure, type Db, type KeyEntry, type State, type Step,
+    Conflict, change, changed, forget, newSession, pure, type Apply, type Db, type State, type Step,
 } from "./state";
 
 /** Where a database's own key comes from. */
@@ -86,41 +86,58 @@ const unlocked = (db: Db) => {
  * key is re-encrypted first; if a key is added meanwhile, all of it starts over.
  */
 export const changePassword = (password: string): Step<void, void> => (tx) =>
-    newLock(password).then(([own, dbKey]) => {
-        const old = tx.state;
-        const relocked: State = {
-            db: { ...unlocked(old.db), ...own, isEncrypted: own !== null },
-            session: { ...old.session, dbKey },
-        };
-        const relock = (stored: string): Promise<string> =>
-            unlock(old, stored).then((bytes) => lock(relocked, bytes));
-        return Promise.all([
-            Promise.all(Object.entries(old.db.keys).map(([hash, entry]) =>
-                relock(entry.k).then((k): [string, string] => [hash, k]))),
-            relock(old.db.dhPrivateKey),
-        ]).then(([pairs, dhPrivateKey]) => {
-            const stored = Object.fromEntries(pairs);
-            return give(changed(tx, (s) => {
-                const changedKey = s.session.dbKey !== old.session.dbKey
-                    || s.db.dhPrivateKey !== old.db.dhPrivateKey
-                    || Object.keys(s.db.keys).length !== pairs.length
-                    || Object.entries(s.db.keys).some(([hash, e]) => e.k !== old.db.keys[hash]?.k);
-                if (changedKey) throw new Conflict("the keys changed");
-                const keys: Record<string, KeyEntry> = {};
-                for (const [hash, e] of Object.entries(s.db.keys)) keys[hash] = { ...e, k: stored[hash] };
-                return {
-                    db: { ...unlocked(s.db), ...own, isEncrypted: own !== null, keys, dhPrivateKey },
-                    session: { ...s.session, dbKey },
-                };
-            }), undefined);
-        });
-    });
+    newLock(password)
+        .then(([own, dbKey]) => relock(tx.state, own, dbKey))
+        .then((relocked) => changed(tx, useRelocked(tx.state, relocked)))
+        .then(forget);
+
+/** A database's keys, encrypted for another lock. */
+interface Relocked {
+    readonly own: Lock | null;
+    readonly dbKey: CryptoKey | null;
+    /** by hash */
+    readonly keys: Readonly<Record<string, string>>;
+    readonly dhPrivateKey: string;
+}
+
+/** A database under another lock. Its keys are still under the old one. */
+const withLock = (db: Db, own: Lock | null): Db => ({ ...unlocked(db), ...own, isEncrypted: own !== null });
+
+const relock = (old: State, own: Lock | null, dbKey: CryptoKey | null): Promise<Relocked> => {
+    const locked: State = { db: withLock(old.db, own), session: { ...old.session, dbKey } };
+    const again = (stored: string): Promise<string> =>
+        unlock(old, stored).then((bytes) => lock(locked, bytes));
+    return Promise.all([
+        Promise.all(Object.entries(old.db.keys).map(([hash, entry]) =>
+            again(entry.k).then((k): [string, string] => [hash, k]))),
+        again(old.db.dhPrivateKey),
+    ]).then(([keys, dhPrivateKey]) => ({ own, dbKey, keys: Object.fromEntries(keys), dhPrivateKey }));
+};
+
+/** Whether two states have the same keys under the same lock. */
+const sameKeys = (a: State, b: State): boolean =>
+    a.session.dbKey === b.session.dbKey
+    && a.db.dhPrivateKey === b.db.dhPrivateKey
+    && Object.keys(a.db.keys).length === Object.keys(b.db.keys).length
+    && Object.entries(a.db.keys).every(([hash, entry]) => entry.k === b.db.keys[hash]?.k);
+
+const useRelocked = (old: State, { own, dbKey, keys, dhPrivateKey }: Relocked): Apply => (s) => {
+    if (!sameKeys(s, old)) throw new Conflict("the keys changed");
+    return {
+        db: {
+            ...withLock(s.db, own), dhPrivateKey,
+            keys: Object.fromEntries(Object.entries(s.db.keys)
+                .map(([hash, entry]) => [hash, { ...entry, k: keys[hash] }])),
+        },
+        session: { ...s.session, dbKey },
+    };
+};
 
 /** Puts another database in this one's place. */
 export const replaceWith = (next: State): Step<void, void> => (tx) => {
     forgetImported();
-    return changed(tx, (s) => ({
+    return change<void>(() => ({ session: { channelId, guildId, blacklist } }) => ({
         db: next.db,
-        session: { ...next.session, channelId: s.session.channelId, guildId: s.session.guildId, blacklist: s.session.blacklist },
-    }));
+        session: { ...next.session, channelId, guildId, blacklist },
+    }))(tx);
 };

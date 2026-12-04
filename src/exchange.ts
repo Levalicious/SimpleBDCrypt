@@ -3,15 +3,15 @@
  * SimpleDiscordCrypt's, so either side may be running it.
  */
 import crypt from "./crypt";
-import { util } from "./util";
+import { util, type Bytes, type ByteSource } from "./util";
 import { scope, type Context } from "./context";
 import { DM, configure, newConfig, stopWaiting } from "./channels";
 import { SEND, formatDescriptor, nameOf, nonce, type Message, type Packet, type User } from "./discord";
 import { key as keyOf, keyBytes, saveKey, sharedSecret, trusts, unlock } from "./keys";
 import { INVALID, property, system } from "./message";
 import {
-    CONVERSATION, GROUP, KEY_TYPE_NAMES, PERSONAL, after, both, changed, drop, give, inDb, inSession, look, put,
-    type Apply, type KeyType, type Tx,
+    CONVERSATION, GROUP, KEY_TYPE_NAMES, PERSONAL, after, both, change, changed, drop, effect, forget, give, inDb,
+    inSession, look, put, type Apply, type KeyEntry, type KeyType, type State, type Step,
 } from "./state";
 
 const UNKNOWN_KEY = "```fix\n-----SYSTEM MESSAGE WITH UNKNOWN KEY-----\n```";
@@ -19,7 +19,7 @@ const INVALID_SYSTEM = INVALID.replace("ENCRYPTED MESSAGE", "SYSTEM MESSAGE");
 const BLOCKED = "```fix\n-----SYSTEM MESSAGE BLOCKED-----\n```";
 
 const field = (name: string, value: string): string => `*${name}*: \`${value}\``;
-const bytesField = (name: string, bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): string =>
+const bytesField = (name: string, bytes: ByteSource): string =>
     field(name, util.PayloadEncode(bytes));
 
 /** Sends a system message. Resolves once Discord has it; rejects if it refuses. */
@@ -33,9 +33,12 @@ export const sendSystem = (ctx: Context, channelId: string, fields: string[]): P
             ? reject(new Error("Discord refused a key-exchange message")) : resolve());
     });
 
-/** Adds sending a system message; if that fails, the change `undo` is made. */
-const saying = <T>(ctx: Context, tx: Tx<T>, channelId: string, fields: string[], undo?: Apply): Tx<T> =>
-    after(tx, () => sendSystem(ctx, channelId, fields), undo);
+/** A step that sends a system message; if that fails, the change `undo` is made. */
+const say = <A>(ctx: Context, channelId: string, fields: (state: State, value: A) => string[], undo?: Apply): Step<A, A> =>
+    (tx) => {
+        const said = fields(tx.state, tx.value);
+        return Promise.resolve(after(tx, () => sendSystem(ctx, channelId, said), undo));
+    };
 
 const friendsOnly = (ctx: Context): boolean => /friend/i.test(ctx.store.db.autoKeyExchange);
 const unknown = (ctx: Context, user: User): boolean =>
@@ -66,35 +69,56 @@ const askOnce = (ctx: Context, id: string, text: string, ontop: boolean, message
     });
 };
 
+/** Asks if there is a reason to. */
+const agreed = <T>(why: T | false | undefined, ask: (why: T) => Promise<boolean>): Promise<boolean> =>
+    why ? ask(why) : Promise.resolve(true);
+
+/** Sends something to which an answer is expected, and lets its sender in. */
+const sayAndWait = (ctx: Context, userId: string, channelId: string, fields: (state: State) => string[]): Promise<void> =>
+    ctx.store.run((start) => start
+        .then(change(() => both(allow(userId), configure(ctx.discord, channelId, { w: 1 }))))
+        .then(say(ctx, channelId, fields, both(disallow(userId), stopWaiting(channelId)))));
+
 export type Started = "no" | "started" | "already";
 
 /** What led to an exchange by itself: a message under a key that is not known. */
 export interface Cause { readonly messageId: string; readonly keyHash: string }
 
+const exchangeId = (userId: string): string => "exchange:" + userId;
+
+/** `known` is the DM with them, if there is one already. */
+const sendDhKey = (ctx: Context, userId: string, known: string | undefined): Promise<void> =>
+    (known !== undefined ? Promise.resolve(known) : ctx.discord.privateChannels.ensurePrivateChannel(userId))
+        .then((channelId) => sayAndWait(ctx, userId, channelId, ({ db }) => [
+            field("type", "DH KEY"),
+            bytesField("dhKey", util.Base64ToBytes(db.dhPublicKey)),
+        ]));
+
 export const startExchange = (ctx: Context, user: User, cause?: Cause): Promise<Started> => {
     const { discord, store } = ctx;
     if (user.id === discord.users.getCurrentUser().id) return Promise.resolve("no");
     const known = discord.channels.getDMFromUserId(user.id);
-    const id = "exchange:" + user.id;
+    const id = exchangeId(user.id);
     const config = known !== undefined ? store.db.channels[known] : undefined;
     if (cause && config && ((config.s ?? 0) > 0 || config.w)) return Promise.resolve("already");
-    if (cause && unknown(ctx, user) && isOngoing(ctx, id)) return Promise.resolve("no");
-    const agreed = cause && unknown(ctx, user)
-        ? askOnce(ctx, id, `Would you like to initiate key exchange with ${nameOf(discord, user)}`,
-            false, cause.messageId, cause.keyHash)
-        : Promise.resolve(true);
-    return agreed.then((yes): Started | Promise<Started> => {
-        if (!yes) return "no";
-        end(ctx, id);
-        return (known !== undefined ? Promise.resolve(known) : discord.privateChannels.ensurePrivateChannel(user.id))
-            .then((channelId) => store.run((start) => start.then((tx) => saying(ctx,
-                changed(tx, both(allow(user.id), configure(discord, channelId, { w: 1 }))), channelId,
-                [field("type", "DH KEY"), bytesField("dhKey", util.Base64ToBytes(tx.state.db.dhPublicKey))],
-                both(disallow(user.id), stopWaiting(channelId))))))
-            .then((): Started => "started");
-    });
+    const why = cause && unknown(ctx, user) && cause;
+    if (why && isOngoing(ctx, id)) return Promise.resolve("no");
+    return agreed(why, ({ messageId, keyHash }) => askOnce(ctx, id,
+        `Would you like to initiate key exchange with ${nameOf(discord, user)}`, false, messageId, keyHash))
+        .then((yes): Started | Promise<Started> => {
+            if (!yes) return "no";
+            end(ctx, id);
+            return sendDhKey(ctx, user.id, known).then(() => "started");
+        });
 };
 
+const sendRequest = (ctx: Context, hash: string, userId: string, channelId: string): Promise<void> =>
+    sayAndWait(ctx, userId, channelId, () => [
+        field("type", "KEY REQUEST"),
+        bytesField("requestedKey", util.Base64ToBytes(hash)),
+    ]);
+
+/** Resolves to whether the key was asked for. */
 const requestKey = (ctx: Context, hash: string, user: User, cause?: Cause): Promise<boolean> => {
     const { discord, store } = ctx;
     const channelId = discord.channels.getDMFromUserId(user.id);
@@ -102,19 +126,16 @@ const requestKey = (ctx: Context, hash: string, user: User, cause?: Cause): Prom
     const id = "request:" + hash + user.id;
     const config = store.db.channels[channelId];
     if (cause && config?.w) return Promise.resolve(false);
-    const mustAsk = cause !== undefined && unknown(ctx, user);
-    if (mustAsk && (isOngoing(ctx, id) || isOngoing(ctx, "exchange:" + user.id))) return Promise.resolve(false);
-    const agreed = mustAsk && !(config && trusts(store.db, config.k))
-        ? askOnce(ctx, id, `Would you like to request key from ${nameOf(discord, user)}`, true, cause.messageId, hash)
-        : Promise.resolve(true);
-    return agreed.then((yes) => {
-        if (!yes) return false;
-        end(ctx, id);
-        return store.run((start) => start.then((tx) => saying(ctx,
-            changed(tx, both(allow(user.id), configure(discord, channelId, { w: 1 }))), channelId,
-            [field("type", "KEY REQUEST"), bytesField("requestedKey", util.Base64ToBytes(hash))],
-            both(disallow(user.id), stopWaiting(channelId))))).then(() => true);
-    });
+    const stranger = cause && unknown(ctx, user) && cause;
+    if (stranger && (isOngoing(ctx, id) || isOngoing(ctx, exchangeId(user.id)))) return Promise.resolve(false);
+    const why = !(config && trusts(store.db, config.k)) && stranger;
+    return agreed(why, ({ messageId }) => askOnce(ctx, id,
+        `Would you like to request key from ${nameOf(discord, user)}`, true, messageId, hash))
+        .then((yes) => {
+            if (!yes) return false;
+            end(ctx, id);
+            return sendRequest(ctx, hash, user.id, channelId).then(() => true);
+        });
 };
 
 /**
@@ -131,14 +152,16 @@ export const obtainKey = (ctx: Context, hash: string, user: User, messageId: str
         const shared = ctx.bus.next("keyShared", hash, signal);
         exchanged.catch(() => undefined);
         shared.catch(() => undefined);
-        return startExchange(ctx, user, cause).then((started) => {
-            if (started === "no" || isOngoing(ctx, id)) return undefined;
+        const askFor = (started: Started): Promise<void> => {
             begin(ctx, id);
-            return (started === "started" ? exchanged : Promise.resolve())
-                .then(() => requestKey(ctx, hash, user, started === "started" ? undefined : cause))
+            const fresh = started === "started";
+            return (fresh ? exchanged : Promise.resolve())
+                .then(() => requestKey(ctx, hash, user, fresh ? undefined : cause))
                 .then((requested) => requested ? shared : undefined)
                 .finally(() => end(ctx, id));
-        });
+        };
+        return startExchange(ctx, user, cause)
+            .then((started) => started === "no" || isOngoing(ctx, id) ? undefined : askFor(started));
     });
 };
 
@@ -151,46 +174,52 @@ export const shareKey = (ctx: Context, hash: string, channelId: string, asked?: 
     const answer = (status: string) => sendSystem(ctx, channelId, [field("type", "KEY SHARE"), field("status", status)]);
     if (!entry) return answer("NOT FOUND");
     const config = store.db.channels[channelId];
-    const agreed = asked && (asked.mustAsk || entry.h) && !(config && trusts(store.db, config.k))
-        ? scope(ctx.signal, (signal) => ctx.ask(
-            `Would you like to share key "${formatDescriptor(discord, entry.d)}" with ${nameOf(discord, asked.user)}`,
-            true, signal))
-        : Promise.resolve(true);
-    return agreed.then((yes) => yes ? sendKey(ctx, hash, channelId) : answer("DENIED"));
+    const why = asked && (asked.mustAsk || entry.h) && !(config && trusts(store.db, config.k)) ? asked : undefined;
+    return agreed(why, ({ user }) => scope(ctx.signal, (signal) => ctx.ask(
+        `Would you like to share key "${formatDescriptor(discord, entry.d)}" with ${nameOf(discord, user)}`,
+        true, signal)))
+        .then((yes) => yes ? sendKey(ctx, hash, channelId) : answer("DENIED"));
 };
 
-const sendKey = (ctx: Context, hash: string, channelId: string): Promise<void> => {
-    const { discord } = ctx;
-    return ctx.store.run((start) => start
-        .then((tx) => changed(tx, configure(discord, channelId, {})))
-        .then(look((state) => {
-            const entry = state.db.keys[hash];
-            if (!entry) throw new Error("the key is gone");
-            const under = state.db.channels[channelId].k;
-            return Promise.all([keyOf(state, under), unlock(state, entry.k)])
-                .then(([key, bytes]) => key ? crypt.aes.encrypt(key, bytes)
-                    : Promise.reject(new Error("the channel's key is missing")))
-                .then((shared) => ({ state, entry, under, shared }));
-        }))
-        .then((tx) => {
-            const { state, entry, under, shared } = tx.value;
-            const own = hash === state.db.personalKeyHash;
-            const fields = [
-                field("type", "KEY SHARE"), field("status", "OK"),
-                bytesField("key", util.Base64ToBytes(under)), bytesField("sharedKey", shared),
-                field("keyType", own ? "PERSONAL" : KEY_TYPE_NAMES[entry.t]),
-                field("keyDescriptor", own ? `<@${discord.users.getCurrentUser().id}>'s personal key` : entry.d),
-            ];
-            if (!own && entry.t === GROUP) {
-                if (entry.h) fields.push(field("keyHidden", "YES"));
-                const channels = Object.entries(state.db.channels)
-                    .filter(([id, c]) => c.k === hash && (discord.channels.getChannel(id)?.type ?? DM) !== DM)
-                    .map(([id]) => id).slice(0, 20);
-                fields.push(field("sharedChannels", JSON.stringify(channels)));
-            }
-            return saying(ctx, changed(give(tx, undefined), stopWaiting(channelId)), channelId, fields);
-        }));
+/** A key on its way to someone, encrypted under their channel's. */
+interface Sealed { readonly entry: KeyEntry; readonly under: string; readonly shared: Bytes }
+
+const sealFor = (hash: string, channelId: string): Step<unknown, Sealed> => look((state) => {
+    const entry = state.db.keys[hash];
+    if (!entry) throw new Error("the key is gone");
+    const under = state.db.channels[channelId].k;
+    return Promise.all([keyOf(state, under), unlock(state, entry.k)])
+        .then(([key, bytes]) => key ? crypt.aes.encrypt(key, bytes)
+            : Promise.reject(new Error("the channel's key is missing")))
+        .then((shared) => ({ entry, under, shared }));
+});
+
+/** The servers' channels a group key is used in. */
+const channelsUnder = (ctx: Context, state: State, hash: string): string[] =>
+    Object.entries(state.db.channels)
+        .filter(([id, c]) => c.k === hash && (ctx.discord.channels.getChannel(id)?.type ?? DM) !== DM)
+        .map(([id]) => id).slice(0, 20);
+
+const shareFields = (ctx: Context, hash: string) => (state: State, { entry, under, shared }: Sealed): string[] => {
+    const own = hash === state.db.personalKeyHash;
+    const group = !own && entry.t === GROUP;
+    return [
+        field("type", "KEY SHARE"), field("status", "OK"),
+        bytesField("key", util.Base64ToBytes(under)), bytesField("sharedKey", shared),
+        field("keyType", own ? "PERSONAL" : KEY_TYPE_NAMES[entry.t]),
+        field("keyDescriptor", own ? `<@${ctx.discord.users.getCurrentUser().id}>'s personal key` : entry.d),
+        ...(group && entry.h ? [field("keyHidden", "YES")] : []),
+        ...(group ? [field("sharedChannels", JSON.stringify(channelsUnder(ctx, state, hash)))] : []),
+    ];
 };
+
+const sendKey = (ctx: Context, hash: string, channelId: string): Promise<void> =>
+    ctx.store.run((start) => start
+        .then(change(() => configure(ctx.discord, channelId, {})))
+        .then(sealFor(hash, channelId))
+        .then(say(ctx, channelId, shareFields(ctx, hash)))
+        .then(change(() => stopWaiting(channelId)))
+        .then(forget));
 
 // --- answering -----------------------------------------------------------------------------
 
@@ -252,111 +281,133 @@ export const handleSystem = (ctx: Context, message: Message, text: string, onKey
 
     const stranger = unknown(ctx, user);
     const mustAsk = stranger && GIVES_A_KEY.includes(type) && !store.session.whitelist[user.id];
-    const agreed = mustAsk
-        ? scope(ctx.signal, (signal) => ctx.ask(
-            `Would you like to accept key exchange from ${nameOf(discord, user)}`, true, signal))
-        : Promise.resolve(true);
-    const done = agreed.then((yes): string | null | Promise<string | null> => {
-        if (!yes) return null;
-        if (mustAsk) store.apply(allow(user.id));
-        return answer(ctx, { type, text, channelId, user, stranger }, onKey).then(
-            () => mustAsk ? reads : null,
-            (err) => {
-                ctx.log("system message", type, err);
-                return err instanceof KeyMissing ? UNKNOWN_KEY : INVALID_SYSTEM;
-            });
-    });
+    const failed = (err: unknown): string => {
+        ctx.log("system message", type, err);
+        return err instanceof KeyMissing ? UNKNOWN_KEY : INVALID_SYSTEM;
+    };
+    const done = agreed(mustAsk, () => scope(ctx.signal, (signal) => ctx.ask(
+        `Would you like to accept key exchange from ${nameOf(discord, user)}`, true, signal)))
+        .then((yes) => {
+            if (!yes) return null;
+            if (mustAsk) store.apply(allow(user.id));
+            return answer(ctx, { type, text, channelId, user, stranger, onKey })
+                .then(() => mustAsk ? reads : null, failed);
+        });
     return { content: mustAsk ? BLOCKED : reads, done };
 };
 
-interface Received { type: string; text: string; channelId: string; user: User; stranger: boolean }
+interface Received {
+    readonly type: string; readonly text: string; readonly channelId: string;
+    readonly user: User; readonly stranger: boolean; readonly onKey: (hash: string) => void;
+}
 
-const answer = (ctx: Context, m: Received, onKey: (hash: string) => void): Promise<void> =>
+const answer = (ctx: Context, m: Received): Promise<void> =>
     Promise.resolve().then(() => {
         switch (m.type) {
-            case "DH KEY": return onDhKey(ctx, m, onKey);
-            case "DH RESPONSE": return onDhResponse(ctx, m, onKey);
-            case "PERSONAL KEY": return onPersonalKey(ctx, m, onKey);
+            case "DH KEY": return onDhKey(ctx, m);
+            case "DH RESPONSE": return onDhResponse(ctx, m);
+            case "PERSONAL KEY": return onPersonalKey(ctx, m);
             case "KEY REQUEST": return onKeyRequest(ctx, m);
-            default: return onKeyShare(ctx, m, onKey);
+            default: return onKeyShare(ctx, m);
         }
     });
 
-/** The key agreed on with someone, saved as the DM's. */
-const agree = (ctx: Context, m: Received, tx: Tx<void>, remotePublic: Uint8Array<ArrayBuffer>): Promise<Tx<{ hash: string; key: CryptoKey }>> =>
-    sharedSecret(tx.state, remotePublic).then((secret) => Promise.all([
-        Promise.resolve(saveKey<void>(secret, CONVERSATION, `DM key with <@${m.user.id}>`)(tx)),
-        crypt.aes.importKey(secret),
-    ])).then(([saved, key]) => give(
-        changed(saved, configure(ctx.discord, m.channelId, { k: saved.value })), { hash: saved.value, key }));
+// --- the steps of an answer ----------------------------------------------------------------
 
-const announce = (ctx: Context, hash: string, onKey: (hash: string) => void): void => {
+/** The key agreed on with someone, which is the DM's from then on. */
+interface Agreed { readonly hash: string; readonly key: CryptoKey }
+
+const agree = (ctx: Context, m: Received, remotePublic: Bytes): Step<void, Agreed> => (tx) =>
+    sharedSecret(tx.state, remotePublic)
+        .then((secret) => Promise.all([
+            saveKey<void>(secret, CONVERSATION, `DM key with <@${m.user.id}>`)(tx),
+            crypt.aes.importKey(secret),
+        ]))
+        .then(([saved, key]) => give(
+            changed(saved, configure(ctx.discord, m.channelId, { k: saved.value })), { hash: saved.value, key }));
+
+/** The user's own personal key, encrypted under the agreed one. */
+const sealPersonal = (state: State, key: CryptoKey): Promise<Bytes> =>
+    keyBytes(state, state.db.personalKeyHash)
+        .then((bytes) => bytes ?? Promise.reject(new Error("no personal key")))
+        .then((bytes) => crypt.aes.encrypt(key, bytes));
+
+const withPersonal: Step<Agreed, Agreed & { readonly own: Bytes }> = look((state, agreement) =>
+    sealPersonal(state, agreement.key).then((own) => ({ ...agreement, own })));
+
+/** Both personal keys: theirs decrypted, and one's own encrypted. */
+const swapPersonal = (theirs: Bytes): Step<Agreed, Agreed & { readonly own: Bytes; readonly personal: ArrayBuffer }> =>
+    look((state, agreement) => Promise.all([
+        crypt.aes.decrypt(agreement.key, theirs).then(needKey),
+        sealPersonal(state, agreement.key),
+    ]).then(([personal, own]) => ({ ...agreement, own, personal })));
+
+const savePersonal = (m: Received, bytes: ByteSource) =>
+    saveKey<unknown>(bytes, PERSONAL, `<@${m.user.id}>'s personal key`);
+
+/** Something encrypted under a key both sides have. */
+const openShared = (hash: string, data: Bytes): Step<unknown, ArrayBuffer> => look((state) =>
+    keyOf(state, hash)
+        .then((key) => key ?? Promise.reject(new KeyMissing(hash)))
+        .then((key) => crypt.aes.decrypt(key, data))
+        .then(needKey));
+
+const announce = (ctx: Context, m: Received, hash: string): void => {
     ctx.bus.fire("keyShared", hash);
-    onKey(hash);
+    m.onKey(hash);
 };
 
-const ownPersonal = (tx: Tx<unknown>): Promise<ArrayBuffer | Uint8Array<ArrayBuffer>> =>
-    keyBytes(tx.state, tx.state.db.personalKeyHash)
-        .then((bytes) => bytes ?? Promise.reject(new Error("no personal key")));
+/** Says that the exchange with someone is over. */
+const exchanged = (ctx: Context, m: Received): void => ctx.bus.fire("exchanged", m.user.id);
 
-const onDhKey = (ctx: Context, m: Received, onKey: (hash: string) => void): Promise<void> => {
+/** There is nothing more to come from them. */
+const over = (m: Received): Apply => both(stopWaiting(m.channelId), disallow(m.user.id));
+
+// --- the answers -----------------------------------------------------------------------------
+
+const onDhKey = (ctx: Context, m: Received): Promise<void> => {
     const remote = needBytes("dhKey", m.text);
     return ctx.store.run((start) => start
-        .then((tx) => agree(ctx, m, tx, remote))
-        .then((tx) => ownPersonal(tx)
-            .then((bytes) => crypt.aes.encrypt(tx.value.key, bytes))
-            .then((personal) => {
-                const told = after(changed(tx, configure(ctx.discord, m.channelId, { w: 1 })),
-                    () => announce(ctx, tx.value.hash, onKey));
-                return give(saying(ctx, told, m.channelId, [
-                    field("type", "DH RESPONSE"),
-                    bytesField("dhKey", util.Base64ToBytes(tx.state.db.dhPublicKey)),
-                    bytesField("personalKey", personal),
-                ], stopWaiting(m.channelId)), undefined);
-            })));
+        .then(agree(ctx, m, remote))
+        .then(withPersonal)
+        .then(change(() => configure(ctx.discord, m.channelId, { w: 1 })))
+        .then(effect(({ hash }) => announce(ctx, m, hash)))
+        .then(say(ctx, m.channelId, ({ db }, { own }) => [
+            field("type", "DH RESPONSE"),
+            bytesField("dhKey", util.Base64ToBytes(db.dhPublicKey)),
+            bytesField("personalKey", own),
+        ], stopWaiting(m.channelId)))
+        .then(forget));
 };
 
-const onDhResponse = (ctx: Context, m: Received, onKey: (hash: string) => void): Promise<void> => {
+const onDhResponse = (ctx: Context, m: Received): Promise<void> => {
     const remote = needBytes("dhKey", m.text);
     const theirs = needBytes("personalKey", m.text);
     return ctx.store.run((start) => start
-        .then((tx) => agree(ctx, m, tx, remote))
-        .then((tx) => Promise.all([
-            crypt.aes.decrypt(tx.value.key, theirs).then(needKey),
-            ownPersonal(tx).then((bytes) => crypt.aes.encrypt(tx.value.key, bytes)),
-        ]).then(([personal, own]) => Promise.resolve(
-            saveKey(personal, PERSONAL, `<@${m.user.id}>'s personal key`)(tx))
-            .then((saved) => {
-                const told = after(changed(saved, stopWaiting(m.channelId)), () => {
-                    announce(ctx, tx.value.hash, onKey);
-                    announce(ctx, saved.value, onKey);
-                });
-                const said = saying(ctx, told, m.channelId, [
-                    field("type", "PERSONAL KEY"),
-                    bytesField("key", util.Base64ToBytes(tx.value.hash)),
-                    bytesField("personalKey", own),
-                ]);
-                return give(after(said, () => ctx.bus.fire("exchanged", m.user.id)), undefined);
-            }))));
+        .then(agree(ctx, m, remote))
+        .then(swapPersonal(theirs))
+        .then((tx) => savePersonal(m, tx.value.personal)(tx)
+            .then((saved) => give(saved, { ...tx.value, saved: saved.value })))
+        .then(change(() => stopWaiting(m.channelId)))
+        .then(effect(({ hash, saved }) => { announce(ctx, m, hash); announce(ctx, m, saved); }))
+        .then(say(ctx, m.channelId, (_, { hash, own }) => [
+            field("type", "PERSONAL KEY"),
+            bytesField("key", util.Base64ToBytes(hash)),
+            bytesField("personalKey", own),
+        ]))
+        .then(effect(() => exchanged(ctx, m)))
+        .then(forget));
 };
 
-/** Something encrypted under a key both sides have. */
-const underSharedKey = (tx: Tx<unknown>, hash: string, data: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> =>
-    keyOf(tx.state, hash)
-        .then((key) => key ?? Promise.reject(new KeyMissing(hash)))
-        .then((key) => crypt.aes.decrypt(key, data))
-        .then(needKey);
-
-const onPersonalKey = (ctx: Context, m: Received, onKey: (hash: string) => void): Promise<void> => {
+const onPersonalKey = (ctx: Context, m: Received): Promise<void> => {
     const hash = util.BytesToBase64(needBytes("key", m.text));
     const theirs = needBytes("personalKey", m.text);
     return ctx.store.run((start) => start
-        .then((tx) => underSharedKey(tx, hash, theirs)
-            .then((personal) => saveKey<void>(personal, PERSONAL, `<@${m.user.id}>'s personal key`)(tx)))
-        .then((tx) => give(after(changed(tx, both(stopWaiting(m.channelId), disallow(m.user.id))), () => {
-            announce(ctx, tx.value, onKey);
-            ctx.bus.fire("exchanged", m.user.id);
-        }), undefined)));
+        .then(openShared(hash, theirs))
+        .then((tx) => savePersonal(m, tx.value)(tx))
+        .then(change(() => over(m)))
+        .then(effect((saved) => { announce(ctx, m, saved); exchanged(ctx, m); }))
+        .then(forget));
 };
 
 const onKeyRequest = (ctx: Context, m: Received): Promise<void> => {
@@ -375,9 +426,19 @@ const sharedChannels = (text: string): string[] => {
     return Array.isArray(list) ? list.filter((id): id is string => typeof id === "string" && /^\d{1,20}$/.test(id)) : [];
 };
 
-const onKeyShare = (ctx: Context, m: Received, onKey: (hash: string) => void): Promise<void> => {
+/** Puts a shared group key in its channels, where it is new or its sender is trusted. */
+const useIn = (ctx: Context, channels: readonly string[], from: string, shared: string): Apply => inDb((db) =>
+    channels.reduce((acc, id) => {
+        const config = acc.channels[id];
+        if (!config)
+            return { ...acc, channels: put(acc.channels, id, newConfig(ctx.discord, acc, id, { k: shared })) };
+        return trusts(acc, from) && acc.keys[config.k]?.t === GROUP
+            ? { ...acc, channels: put(acc.channels, id, { ...config, k: shared }) } : acc;
+    }, db));
+
+const onKeyShare = (ctx: Context, m: Received): Promise<void> => {
     const hash = util.BytesToBase64(needBytes("key", m.text));
-    const shared = needBytes("sharedKey", m.text);
+    const data = needBytes("sharedKey", m.text);
     const type = TYPES[need("keyType", m.text)];
     if (type === undefined) throw new Unreadable("keyType");
     const given = need("keyDescriptor", m.text);
@@ -385,17 +446,9 @@ const onKeyShare = (ctx: Context, m: Received, onKey: (hash: string) => void): P
     const hidden = property("keyHidden", m.text) === "YES";
     const channels = type === GROUP ? sharedChannels(m.text) : [];
     return ctx.store.run((start) => start
-        .then((tx) => underSharedKey(tx, hash, shared)
-            .then((bytes) => saveKey<void>(bytes, type, descriptor, hidden)(tx)))
-        .then((tx) => {
-            const use: Apply = inDb((db) => channels.reduce((acc, id) => {
-                const config = acc.channels[id];
-                if (!config)
-                    return { ...acc, channels: put(acc.channels, id, newConfig(ctx.discord, acc, id, { k: tx.value })) };
-                return trusts(acc, hash) && acc.keys[config.k]?.t === GROUP
-                    ? { ...acc, channels: put(acc.channels, id, { ...config, k: tx.value }) } : acc;
-            }, db));
-            return give(after(changed(tx, both(stopWaiting(m.channelId), disallow(m.user.id), use)),
-                () => announce(ctx, tx.value, onKey)), undefined);
-        }));
+        .then(openShared(hash, data))
+        .then((tx) => saveKey<unknown>(tx.value, type, descriptor, hidden)(tx))
+        .then(change((saved) => both(over(m), useIn(ctx, channels, hash, saved))))
+        .then(effect((saved) => announce(ctx, m, saved)))
+        .then(forget));
 };
