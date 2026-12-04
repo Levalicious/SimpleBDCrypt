@@ -116,6 +116,40 @@ checks(async () => {
         a.close();
     }
 
+    // --- edits ----------------------------------------------------------------------
+    {
+        const a = await person({ second: true }), k = await a.add(), other = await a.add(1, "other");
+        a.set({ k });
+        // Discord may hand on the same object with another text
+        const m: any = a.message(await a.raw(k, "before"));
+        a.dispatch(create_(m)); await wait(20);
+        m.content = await a.raw(k, "after");
+        a.dispatch({ type: "MESSAGE_UPDATE", message: m }); await wait(20);
+        ok("an edited message shows its new text", a.shown(m.id).content === ENC + "after", a.shown(m.id));
+        m.content = await a.raw(other, "elsewhere");
+        a.dispatch({ type: "MESSAGE_UPDATE", message: m }); await wait(20);
+        ok("...also under another key", a.shown(m.id).content.endsWith("elsewhere") && a.shown(m.id).content.startsWith("<:ENC_other:"), a.shown(m.id));
+        m.content = "plain now";
+        a.dispatch({ type: "MESSAGE_UPDATE", message: m }); await wait(20);
+        ok("...or not encrypted any more", a.shown(m.id).content === "plain now");
+        m.content = await a.raw(k, "encrypted again");
+        a.dispatch({ type: "LOAD_MESSAGES_SUCCESS", messages: [m] }); await wait(20);
+        ok("...and loaded again later", a.shown(m.id).content === ENC + "encrypted again");
+        const reply: any = a.message(await a.raw(k, "one")), r = a.message(await a.raw(k, "re"), { referenced_message: reply });
+        a.dispatch(create_(r)); await wait(20);
+        reply.content = await a.raw(k, "two");
+        a.dispatch({ type: "LOAD_MESSAGES_SUCCESS", messages: [r] }); await wait(20);
+        ok("...and so is one replied to", a.shown(r.id).referenced_message.content === ENC + "two", a.shown(r.id));
+        const said = a.message(system("*type*: `DH KEY`"), { channel_id: DM, referenced_message: reply });
+        a.dispatch(create_(said)); await wait(20);
+        ok("...also by a key-exchange message", a.shown(said.id).referenced_message.content === ENC + "two" && a.shown(said.id).content.startsWith("💻"), a.shown(said.id));
+        const x = await missing("first"), y = await missing("second"), late: any = a.message(x.content);
+        a.dispatch(create_(late)); await wait(20);
+        a.dispatch({ type: "MESSAGE_UPDATE", message: { ...late, content: y.content } }); await wait(20);
+        ok("edited while its key is missing it waits for the other", a.ctx.waiting.get(y.hash)?.length === 1 && a.shown(late.id).content.includes("UNKNOWN KEY"));
+        a.close();
+    }
+
     // --- pictures -------------------------------------------------------------------
     {
         const a = await person({ second: true }), k = await a.add(), key = (await keyOf(a.store.state, k))!;

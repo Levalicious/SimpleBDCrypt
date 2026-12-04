@@ -45,6 +45,9 @@ export const util = {
     PayloadEncode: (buffer: ByteSource): string =>
       String.fromCharCode(
         ...Uint16Array.from(new Uint8Array(buffer), (b) => b + 0x2800)),
-    PayloadDecode: (str: string): Bytes =>
-      Uint8Array.from(str, (c) => c.charCodeAt(0) - 0x2800),
+    PayloadDecode: (str: string): Bytes => {
+      const bytes = new Uint8Array(str.length);
+      for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i) - 0x2800;
+      return bytes;
+    },
 };

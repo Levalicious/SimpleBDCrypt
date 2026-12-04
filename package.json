@@ -6,7 +6,8 @@
         "build": "tsc && node build.mjs",
         "lint": "oxlint",
         "test": "node tests/run.mjs",
-        "bisect": "node tests/bisect.mjs"
+        "bisect": "node tests/bisect.mjs",
+        "bench": "node bench/run.mjs"
     },
     "devDependencies": {
         "@betterdiscord/types": "1.14.5",

@@ -5,9 +5,10 @@ import { obtainKey } from "../exchange";
 import { loadAll, loadEmbed, openAttachment, type Load } from "../files";
 import { key as keyOf, seen } from "../keys";
 import { embedLinks } from "../links";
-import { INVALID, UNKNOWN_KEY, decode, parse, type Parsed } from "../message";
+import { INVALID, UNKNOWN_KEY, decode, type Parsed } from "../message";
 import { after, change, fork, give, look, type State, type Step } from "../state";
 import { compareKeys, watchKey } from "./keychange";
+import { read, type Read } from "./read";
 import { shown, update, whenShown } from "./shown";
 
 const KEY_WAIT = 3000;
@@ -126,12 +127,10 @@ const decrypt = (ctx: Context, message: Message, parsed: Encrypted, brief: boole
 export const asItIs = <A>(message: Message): Step<A, Message> => (tx) => Promise.resolve(give(tx, message));
 
 /** A message as it is to be shown, with the one it replies to. */
-export const decryptAll = (ctx: Context, message: Message, brief = false): Step<unknown, Message> => (tx) => {
-    const parsed = parse(message);
-    const reply = message.referenced_message;
+export const decryptAll = (ctx: Context, { message, parsed, reply }: Read, brief = false): Step<unknown, Message> => (tx) => {
     const own: Step<unknown, Message> = parsed?.kind === "encrypted"
         ? decrypt(ctx, message, parsed, brief) : asItIs(message);
-    if (!reply || parse(reply)?.kind !== "encrypted") return own(tx);
+    if (reply?.parsed?.kind !== "encrypted") return own(tx);
     return fork([own, decryptAll(ctx, reply, true)])(tx)
         .then(look((_, [shownMessage, referenced_message]) => ({ ...shownMessage, referenced_message })));
 };
@@ -142,8 +141,7 @@ export const decryptAll = (ctx: Context, message: Message, brief = false): Step<
  * Gives a missing key a little time to be got from the message's author.
  * Resolves to whether the message was deleted meanwhile.
  */
-export const awaitKey = (ctx: Context, message: Message): Promise<boolean> => {
-    const parsed = parse(message);
+export const awaitKey = (ctx: Context, { message, parsed }: Read): Promise<boolean> => {
     const { author } = message;
     if (parsed?.kind !== "encrypted" || ctx.store.db.keys[parsed.hash] || author === undefined
         || ctx.store.db.isSecondary) return Promise.resolve(false);
@@ -163,7 +161,7 @@ export const decryptWaiting = (ctx: Context, hash: string): void => {
     const messages = ctx.waiting.get(hash) ?? [];
     ctx.waiting.delete(hash);
     for (const message of messages)
-        ctx.store.run((start) => start.then(decryptAll(ctx, message)))
+        ctx.store.run((start) => start.then(decryptAll(ctx, read(message))))
             .then((ready) => { update(ctx, ready); shown(ctx, [ready]); return undefined; })
             .catch((err) => ctx.log("waiting message", err));
 };

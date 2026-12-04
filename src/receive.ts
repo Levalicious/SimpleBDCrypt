@@ -5,41 +5,39 @@ import type { Event, Message, Patching } from "./discord";
 import { handleSystem } from "./exchange";
 import { isEmbedOnlyUpdate, parse } from "./message";
 import { asItIs, awaitKey, decryptAll, decryptWaiting } from "./receive/decrypt";
+import { concerns, read, type Read } from "./receive/read";
 import { shown, update, whenShown } from "./receive/shown";
 import { fork, look, put } from "./state";
 
 // --- system messages -------------------------------------------------------------------
 
-const systemMessage = (ctx: Context, message: Message): Message => {
-    const parsed = parse(message);
-    if (parsed?.kind !== "system") return message;
+/** What is to be shown of a system message, which is dealt with; any other as it is. */
+const systemMessage = (ctx: Context, given: Read): Read => {
+    const { message, parsed } = given;
+    if (parsed?.kind !== "system") return given;
     const handled = handleSystem(ctx, message, parsed.text, (hash) => decryptWaiting(ctx, hash));
-    if (handled === null) return message;
+    if (handled === null) return given;
     const first = { ...message, content: handled.content, embeds: [] };
     whenShown(ctx, message.id, () => {
         handled.done.then((content) => content === null ? undefined : update(ctx, { ...first, content }))
             .catch((err) => { if (!ctx.signal.aborted) ctx.log("system message", err); });
     });
     handled.done.catch(() => undefined);
-    return first;
+    return { ...given, message: first, parsed: null };
 };
 
 // --- whole events --------------------------------------------------------------------------
-
-const concerns = (message: Message): boolean =>
-    parse(message) !== null
-    || (message.referenced_message != null && parse(message.referenced_message)?.kind === "encrypted");
 
 /**
  * Messages as they are to be shown, null for one deleted meanwhile. Keys are
  * waited for and texts decrypted all at the same time; system messages are
  * claimed first, in order.
  */
-const showAll = (ctx: Context, messages: readonly Message[]): Promise<(Message | null)[]> => {
-    const claimed = messages.map((m) => concerns(m) ? systemMessage(ctx, m) : m);
+const showAll = (ctx: Context, messages: readonly Read[]): Promise<(Message | null)[]> => {
+    const claimed = messages.map((m) => systemMessage(ctx, m));
     return Promise.all(claimed.map((m) => awaitKey(ctx, m)))
         .then((deleted) => ctx.store.run((start) => start
-            .then(fork<void, Message>(claimed.map((m) => concerns(m) ? decryptAll(ctx, m) : asItIs(m))))
+            .then(fork<void, Message>(claimed.map((m) => concerns(m) ? decryptAll(ctx, m) : asItIs(m.message))))
             .then(look((_, ready) => ready.map((m, i) => deleted[i] ? null : pinged(ctx, m))))));
 };
 
@@ -59,31 +57,32 @@ export const pattern = (text: string): RegExp => {
 type Handler = (ctx: Context, event: Event) => Promise<Event | null> | Event | null | undefined;
 
 const list: Handler = (ctx, event) => {
-    const messages = event.messages;
-    if (!messages?.some((m) => concerns(m)) && !ctx.store.db.pingOn) return undefined;
-    return showAll(ctx, messages ?? [])
+    const messages = (event.messages ?? []).map(read);
+    if (!messages.some(concerns) && !ctx.store.db.pingOn) return undefined;
+    return showAll(ctx, messages)
         .then((ready) => ({ ...event, messages: ready.filter((m): m is Message => m !== null) }));
 };
 
 const pins: Handler = (ctx, event) => {
-    const all = event.pins;
-    if (!all?.some((pin) => concerns(pin.message))) return undefined;
-    return showAll(ctx, all.map((pin) => pin.message)).then((ready) => ({
+    const all = event.pins ?? [];
+    const messages = all.map((pin) => read(pin.message));
+    if (!messages.some(concerns)) return undefined;
+    return showAll(ctx, messages).then((ready) => ({
         ...event, pins: all.flatMap((pin, i) => ready[i] ? [{ ...pin, message: ready[i] }] : []),
     }));
 };
 
 const search: Handler = (ctx, event) => {
-    const { data } = event;
-    if (!data?.some((found) => found.messages.some((group) => group.some(concerns)))) return undefined;
+    const data = (event.data ?? []).map((found) => ({ found, groups: found.messages.map((group) => group.map(read)) }));
+    if (!data.some(({ groups }) => groups.some((group) => group.some(concerns)))) return undefined;
     // Discord takes the first of each group, so none may go missing
-    const keep = (group: Message[]) => showAll(ctx, group).then((ready) => ready.map((m, i) => m ?? group[i]));
-    return Promise.all(data.map((found) => Promise.all(found.messages.map(keep))
+    const keep = (group: Read[]) => showAll(ctx, group).then((ready) => ready.map((m, i) => m ?? group[i].message));
+    return Promise.all(data.map(({ found, groups }) => Promise.all(groups.map(keep))
         .then((messages) => ({ ...found, messages })))).then((ready) => ({ ...event, data: ready }));
 };
 
 const single: Handler = (ctx, event) => {
-    const { message } = event;
+    const message = event.message && read(event.message);
     if (!message || (!concerns(message) && !ctx.store.db.pingOn)) return undefined;
     return showAll(ctx, [message]).then(([ready]) => ready && { ...event, message: ready });
 };
@@ -149,7 +148,7 @@ export const hookReceive = (gate: Gate, api: { readonly Patcher: Patching }): vo
         };
         try {
             if (gate.ctx === null) hold(gate, event);
-            return gate.waiting && carried(event).some(concerns) ? gate.ready.then(handle) : handle(gate.ctx);
+            return gate.waiting && carried(event).map(read).some(concerns) ? gate.ready.then(handle) : handle(gate.ctx);
         } catch (err) {
             gate.log(event.type, err);
             return pass(event);

@@ -4,5 +4,5 @@
     "categories": { "correctness": "error", "suspicious": "warn" },
     "options": { "typeAware": true },
     "env": { "browser": true, "es2022": true },
-    "ignorePatterns": ["node_modules/", "SimpleBDCrypt.plugin.js", "tests/"]
+    "ignorePatterns": ["node_modules/", "SimpleBDCrypt.plugin.js", "tests/", "bench/"]
 }
