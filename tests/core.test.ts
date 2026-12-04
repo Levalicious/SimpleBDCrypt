@@ -7,7 +7,8 @@ import { create, open, openPlain, read, write, changePassword } from "../src/db"
 import { saveKey, key, keyBytes, deleteKey, rotateKey, toggleTrusted, newPersonalKey } from "../src/keys";
 import { configure } from "../src/channels";
 import { handlers, hookReceive } from "../src/receive";
-import { hookSend, plan } from "../src/send";
+import { hookSend } from "../src/send";
+import { plan } from "../src/send/plan";
 import { startExchange, shareKey } from "../src/exchange";
 import { encode, msg } from "../src/message";
 import { encryptName } from "../src/files";
